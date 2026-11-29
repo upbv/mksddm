@@ -176,7 +176,11 @@ of trusting an existing marker. Preview the state with
 
 The top-right **user** button (next to the theme's existing reboot/shutdown
 icons) is also ensured automatically when one of these themes is installed or
-selected; the release packages include the button icons.
+selected; the release packages include the button icons. The helper also gives
+each icon's wrapper Item an explicit 22×22 size: the upstream themes leave
+those wrappers at 0×0, which Qt 6 culls from the scene graph, so the user,
+reboot and shutdown icons were invisible. Re-running the helper repairs
+themes installed before this fix.
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git

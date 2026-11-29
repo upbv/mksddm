@@ -25,7 +25,10 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly API="https://api.github.com"
 readonly SDDM_REPO="upbv/mksddm"
 readonly LOCK_REPO="upbv/plasma-lock"
-readonly AVATAR_ASSET_URL="https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle.tar.gz"
+readonly AVATAR_ASSET_URLS=(
+    "https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle2.tar.gz"
+    "https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle.tar.gz"
+)
 readonly LOCK_FALLBACK_URL="https://github.com/upbv/plasma-lock/releases/download/Apple-Sequoia/plasma-lock.tar.gz"
 readonly SDDM_THEMES="/usr/share/sddm/themes"
 readonly APPLE_THEMES=(Apple-Sequoia-v1.Plasma6 Apple-Sonoma-v1 Apple-Sonoma-v2)
@@ -1298,12 +1301,19 @@ try:
 except Exception as exc:
     sys.exit(f"无法解析 GitHub API 返回：{exc}")
 
-for asset in release.get("assets") or []:
-    if asset.get("name") == "avatar-animation-bundle.tar.gz" and asset.get("browser_download_url"):
-        print(asset["browser_download_url"])
-        break
-else:
-    sys.exit("avatar Release 中找不到 avatar-animation-bundle.tar.gz")
+assets = [
+    asset
+    for asset in release.get("assets") or []
+    if (asset.get("name") or "").startswith("avatar-animation-bundle")
+    and (asset.get("name") or "").endswith(".tar.gz")
+    and asset.get("browser_download_url")
+]
+# The newest bundle is rebuilt on top of the latest theme release; the plain
+# avatar-animation-bundle.tar.gz can be stale and then no longer re-applies.
+assets.sort(key=lambda asset: asset.get("updated_at") or "", reverse=True)
+if not assets:
+    sys.exit("avatar Release 中找不到 avatar-animation-bundle*.tar.gz")
+print(assets[0]["browser_download_url"])
 PY
 }
 
@@ -1315,19 +1325,31 @@ prepare_avatar_bundle() {
 
     local tmp="$workdir/avatar-bundle"
     local archive="$workdir/avatar-animation-bundle.tar.gz"
-    local url
-    need curl tar
+    local url="" candidate
+    need curl tar python3
     mkdir -p -- "$tmp/download" "$tmp/extract"
 
-    if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$AVATAR_ASSET_URL"; then
-        warn "直接下载失败，尝试通过 GitHub API 查找资源..."
-        need python3
-        url=$(avatar_asset_url) || { warn "无法获取 avatar-animation-bundle 下载地址。"; return 1; }
-        if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$url"; then
-            warn "下载 avatar-animation-bundle 失败。"
-            return 1
-        fi
+    # The avatar release carries more than one bundle asset, and the newest one
+    # is rebuilt on top of the latest theme release.  Resolve it through the
+    # API instead of pinning the older asset name, which the theme reapply
+    # rejects as stale.
+    if url=$(avatar_asset_url); then
+        curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$url" || url=""
     fi
+    if [[ -z $url ]]; then
+        warn "无法从 API 获取最新的 avatar bundle，尝试固定下载地址..."
+        for candidate in "${AVATAR_ASSET_URLS[@]}"; do
+            if curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$candidate"; then
+                url=$candidate
+                break
+            fi
+        done
+    fi
+    if [[ -z $url ]]; then
+        warn "下载 avatar-animation-bundle 失败。"
+        return 1
+    fi
+    info "avatar bundle：$(basename -- "$url")"
     [[ -s $archive ]] || { warn "avatar-animation-bundle 下载内容为空。"; return 1; }
 
     extract_tar "$archive" "$tmp/extract"

@@ -14,6 +14,10 @@ user list, so there are two ways to select a user.  Both operations are
 idempotent.  Run --apply as root for the system themes; the lock-screen file
 keeps its original owner when run as root.
 
+Each top-right icon sits in a wrapper Item.  The upstream themes leave those
+wrappers unsized (0x0), which Qt 6 culls from the scene graph, so the icons
+never appear; the patcher gives every wrapper an explicit 22x22 size.
+
 Usage:
     python3 patch-sddm-controls.py --list
     sudo python3 patch-sddm-controls.py --apply
@@ -22,6 +26,7 @@ Usage:
 import argparse
 import os
 import pwd
+import re
 import shutil
 import sys
 import tempfile
@@ -78,6 +83,8 @@ USER_BLOCK_TEMPLATE = r'''    // Top-right user switcher.  The bottom avatar sti
         anchors.topMargin: 15
 
         Item {
+            width: 22
+            height: 22
             Image {
                 id: userSwitch
                 height: 22
@@ -220,6 +227,37 @@ USER_BLOCK_TEMPLATE = r'''    // Top-right user switcher.  The bottom avatar sti
 '''
 
 
+def repair_icon_wrappers(text):
+    """Size the wrapper Item around each top-right icon.
+
+    The upstream themes wrap the 22x22 icon in a plain Item without setting
+    the Item's own width/height.  Qt 6 culls those zero-sized items from the
+    scene graph, so the icons (including the user button added by this
+    patcher) never render.  Give every wrapper an explicit size; wrappers
+    that are already sized are left untouched.
+    """
+    for image_id in ("shutdown", "reboot", "userSwitch"):
+        pattern = re.compile(
+            r"(?P<pre>^[ \t]*Item[ \t]*\{\n(?:[ \t]*\n)*)"
+            r"(?P<img>^[ \t]*Image[ \t]*\{\n[ \t]*id:[ \t]*%s\b)"
+            % re.escape(image_id),
+            re.MULTILINE,
+        )
+
+        def add_size(match):
+            img = match.group("img")
+            indent = re.match(r"[ \t]*", img).group(0)
+            return (
+                match.group("pre")
+                + indent + "width: 22\n"
+                + indent + "height: 22\n"
+                + img
+            )
+
+        text = pattern.sub(add_size, text, count=1)
+    return text
+
+
 def user_block(theme):
     """Return the user-picker block for one of the three Apple themes."""
     if theme == "Apple-Sequoia-v1.Plasma6":
@@ -353,6 +391,11 @@ def theme_is_patched(theme_dir):
     return "id: userSwitch" in text
 
 
+def needs_wrapper_fix(theme_dir):
+    text = read(os.path.join(theme_dir, "Main.qml"))
+    return repair_icon_wrappers(text) != text
+
+
 def missing_assets(theme_dir):
     images = os.path.join(theme_dir, "images")
     return [name for name in ASSET_NAMES if not os.path.isfile(os.path.join(images, name))]
@@ -379,6 +422,11 @@ def patch_theme(theme_dir, theme_name, assets_dir):
             "        anchors.rightMargin: 150\n",
             1,
         )
+        changed = True
+
+    repaired = repair_icon_wrappers(text)
+    if repaired != text:
+        text = repaired
         changed = True
 
     images = os.path.join(theme_dir, "images")
@@ -450,7 +498,12 @@ def main():
         if not os.path.isfile(os.path.join(theme_dir, "Main.qml")):
             print(f"theme\t{theme}\tmissing")
             continue
-        status = "already-patched" if theme_is_patched(theme_dir) else "add-user-controls"
+        if not theme_is_patched(theme_dir):
+            status = "add-user-controls"
+        elif needs_wrapper_fix(theme_dir):
+            status = "repair-icon-wrappers"
+        else:
+            status = "already-patched"
         print(f"theme\t{theme}\t{status}")
         missing = missing_assets(theme_dir)
         print(f"assets\t{theme}\t{','.join(missing) if missing else 'present'}")
