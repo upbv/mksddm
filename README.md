@@ -16,7 +16,7 @@
 
 | Branch | Greeter | Contents |
 | ------ | ------- | -------- |
-| [`main`](https://github.com/upbv/mksddm/tree/main) | **Qt6** — `sddm-greeter-qt6`, SDDM 0.21+, Plasma 6 | Qt6 theme index; download from Releases |
+| [`main`](https://github.com/upbv/mksddm/tree/main) | **Qt6** — `sddm-greeter-qt6`, SDDM 0.21+, Plasma 6 | Qt6 theme index + `install.sh`/`restore.sh`; download from Releases |
 | [`qt5`](https://github.com/upbv/mksddm/tree/qt5) | **Qt5** — `sddm-greeter`, SDDM 0.20 and older | Qt5 theme index; download from Releases |
 
 ## Themes
@@ -133,11 +133,31 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 - [avatar-animation-bundle](https://github.com/upbv/mksddm/releases/tag/avatar) — system/user patches for the Plasma Users KCM, Kickoff, the logout screen and the Apple-Sequoia SDDM theme; includes transparent PNG/GIF backgrounds.
 - Sequoia Plasma 6 lock screen: [default (white disc)](https://github.com/upbv/plasma-lock/releases/tag/Apple-Sequoia) (`plasma-lock.tar.gz`) · transparent background: run the included [`sequoia/enable-transparent-avatar.sh`](https://github.com/upbv/plasma-lock/blob/main/sequoia/enable-transparent-avatar.sh) script from the extracted tarball/repo.
 
+> [!NOTE]
+> Animated avatars are implemented by each theme, not enabled globally. Only
+> the patched `Apple-Sequoia-v1.Plasma6` SDDM theme and the Sequoia lock screen
+> from [plasma-lock](https://github.com/upbv/plasma-lock) use `AnimatedImage`;
+> the stock Plasma lock screen and other SDDM themes show a GIF as a static
+> frame. Reinstalling a theme (or a Plasma/package upgrade) overwrites the
+> patched QML files — re-run options 3 and 4 of
+> [`install.sh`](#installer) to restore animation and transparency.
+
 ## Install
 
 ### Installer
 
-[`install.sh`](install.sh) lists every theme release, asks for a number, downloads the build that matches your greeter (Qt5 or Qt6) and activates the theme:
+[`install.sh`](install.sh) is an interactive installer for four tasks:
+
+1. change the SDDM login theme (download from Releases or activate an
+   installed theme);
+2. change the Plasma lock screen theme (from
+   [upbv/plasma-lock releases](https://github.com/upbv/plasma-lock/releases));
+   press `r` to restore the lock screen you used before the last install,
+   falling back to the stock Plasma lock screen only when no saved override
+   exists;
+3. enable animated GIF avatars in SDDM, Kickoff/System Settings and the
+   Sequoia lock screen;
+4. remove the white avatar background (transparent PNG/GIF avatars).
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git
@@ -145,7 +165,47 @@ cd mksddm
 ./install.sh
 ```
 
-The script refuses to run when SDDM is not installed or is not the active display manager. It re-runs itself with `sudo`, installs into `/usr/share/sddm/themes/` and sets `Current` in `/etc/sddm.conf.d/theme.conf`. It needs `bash`, `curl` and either `jq` or `python3`; set `GITHUB_TOKEN` if the unauthenticated GitHub API rate limit is hit.
+`./install.sh --list-sddm` and `./install.sh --list-lock` print the available
+themes without installing anything.
+
+The installer refuses to run when SDDM is not installed or is not the active
+display manager. It needs `bash`, `curl`, `tar` and `python3`; system paths
+use `sudo`. Option 2's install is user-level, but the one-time original
+baseline may ask for `sudo` to snapshot system files. Set `GITHUB_TOKEN` if
+the unauthenticated GitHub API rate limit is hit.
+
+#### Backups and restore
+
+On the first modifying action, `install.sh` creates a one-time **original
+baseline** of the state before anything was changed: the whole
+`/usr/share/sddm/themes` directory, the SDDM configuration, the patched QML
+components, the Plasma lock-screen override, avatar files and the
+AccountsService icon. It is stored under
+`~/.local/state/mksddm/backups/<timestamp>/`. Later actions also create
+per-action snapshots for granular rollback.
+
+The baseline is kept across runs. Creating it copies the current theme
+directory (a few hundred MB), so the first modifying action takes a little
+longer; later actions reuse it. System paths in a snapshot are owned by root,
+so restoring uses `sudo`.
+
+```bash
+./restore.sh                  # restore the original baseline
+./restore.sh --latest         # restore the state before the most recent action
+./restore.sh --list           # list the baseline and per-action snapshots
+./restore.sh --backup DIR     # restore a specific snapshot
+./restore.sh --dry-run        # preview the restore
+```
+
+Restoring the baseline also removes themes installed after it (the whole theme
+directory is replaced), so it returns to the theme you had before the first
+`install.sh` change. To make the current state the new baseline, remove
+`~/.local/state/mksddm/backups/baseline` and the next modification will create
+a fresh one; older snapshots remain available with `--backup`.
+
+Restoring any snapshot replaces each snapshotted directory as a whole and
+removes paths that did not exist when it was taken. Backups are kept until you
+delete them.
 
 ### Manual install
 
@@ -157,7 +217,7 @@ Download the theme archive from the [Releases page](https://github.com/upbv/mksd
 | Qt5 (SDDM 0.20 and older) | `<theme>-qt5.tar.gz` |
 
 ```bash
-tar -xzf <theme>-qt6.tar.gz -C /usr/share/sddm/themes/
+sudo tar -xzf <theme>-qt6.tar.gz -C /usr/share/sddm/themes/
 ```
 
 To browse this index without downloading the full history:

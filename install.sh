@@ -1,66 +1,114 @@
 #!/usr/bin/env bash
-# install.sh — interactive SDDM theme installer for upbv/mksddm.
 #
-# Fetches every theme release from GitHub, lets the user pick one by number,
-# downloads the build that matches the local greeter (Qt5 or Qt6), installs it
-# to /usr/share/sddm/themes and activates it in /etc/sddm.conf.d/theme.conf.
-
+# mksddm installer — one-stop installer for the upbv/mksddm ecosystem.
+#
+#   1) Change the SDDM login theme
+#      Download a theme from GitHub Releases, or activate one that is
+#      already installed under /usr/share/sddm/themes.
+#   2) Change the Plasma lock screen theme
+#      Themes come from the upbv/plasma-lock releases.
+#   3) Enable animated GIF avatars
+#      System/user patches for Kickoff, the Users KCM, the Sequoia Plasma
+#      lock screen and the Apple-Sequoia SDDM login theme.
+#   4) Remove the avatar background
+#      Transparent PNG/GIF avatars everywhere instead of the white disc.
+#
+# Run as the desktop user; sudo is requested only for system paths.
+# The first modification creates an original baseline; ./restore.sh restores
+# it. Every action also gets its own snapshot for granular rollback.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
-REPO="upbv/mksddm"
-API_URL="https://api.github.com/repos/${REPO}/releases"
-THEMES_DIR="/usr/share/sddm/themes"
-CONF_DIR="/etc/sddm.conf.d"
-CONF_FILE="${CONF_DIR}/theme.conf"
+readonly API="https://api.github.com"
+readonly SDDM_REPO="upbv/mksddm"
+readonly LOCK_REPO="upbv/plasma-lock"
+readonly AVATAR_ASSET_URL="https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle.tar.gz"
+readonly LOCK_FALLBACK_URL="https://github.com/upbv/plasma-lock/releases/download/Apple-Sequoia/plasma-lock.tar.gz"
+readonly SDDM_THEMES="/usr/share/sddm/themes"
+readonly KIRIGAMI_COMP="/usr/lib/qt6/qml/org/kde/kirigamiaddons/components"
+readonly BREEZE_COMP="/usr/lib/qt6/qml/org/kde/breeze/components"
 
-WORK_DIR=""
-MATCHES=()
+if ((EUID == 0)); then
+    printf '请以桌面用户运行本脚本；需要 root 时脚本会自己调用 sudo。\n' >&2
+    exit 1
+fi
+
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/mksddm-install.XXXXXX")"
+avatar_restore_needed=0
+saved_avatar=""
+backup_state_root="${XDG_STATE_HOME:-$HOME/.local/state}/mksddm/backups"
+backup_dir=""
+backup_label=""
+backup_started=0
+backup_sealed=0
+sddm_config_backed_up=0
+declare -A backup_seen=()
 
 cleanup() {
-    if [ -n "${WORK_DIR:-}" ]; then
-        rm -rf -- "$WORK_DIR"
+    if ((avatar_restore_needed)); then
+        restore_current_avatar || true
     fi
+    rm -rf -- "$workdir"
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
-info() { printf '%s\n' "$*"; }
-warn() { printf 'Warning: %s\n' "$*" >&2; }
-die() {
-    printf '\nError: %s\n' "$*" >&2
-    exit 1
+# ------------------------------------------------------------------ output
+
+if [[ -t 1 ]]; then
+    c_reset=$'\033[0m'
+    c_bold=$'\033[1m'
+    c_blue=$'\033[1;34m'
+    c_yellow=$'\033[1;33m'
+    c_red=$'\033[1;31m'
+else
+    c_reset="" c_bold="" c_blue="" c_yellow="" c_red=""
+fi
+
+# info/warn go to stderr so command substitution stays clean.
+info() { printf '%s==>%s %s\n' "$c_blue" "$c_reset" "$*" >&2; }
+warn() { printf '%s警告:%s %s\n' "$c_yellow" "$c_reset" "$*" >&2; }
+die() { printf '%s错误:%s %s\n' "$c_red" "$c_reset" "$*" >&2; exit 1; }
+
+section() {
+    printf '\n%s%s== %s ==%s\n' "$c_bold" "$c_blue" "$*" "$c_reset"
 }
 
-usage() {
-    cat <<EOF
-Usage: $(basename "$0") [options]
-
-Interactively install an SDDM theme from https://github.com/${REPO}/releases.
-
-The script lists every theme release, downloads the Qt5/Qt6 build that matches
-the local greeter, installs it to ${THEMES_DIR} and sets it as the
-current theme in ${CONF_FILE}.
-
-It refuses to run unless SDDM is installed and is the active display manager.
-Root privileges are required; the script re-runs itself with sudo if needed.
-
-Options:
-  -h, --help    Show this help.
-EOF
+confirm() {
+    local answer
+    printf '%s' "$1 [y/N] " >&2
+    if ! read -r answer; then
+        return 1
+    fi
+    [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
 }
 
-# Refuse to touch the system unless SDDM is installed and, when known,
-# the active display manager is SDDM.
+need() {
+    local cmd
+    for cmd in "$@"; do
+        command -v "$cmd" >/dev/null 2>&1 || die "缺少命令：$cmd"
+    done
+}
+
+require_sudo() {
+    need sudo
+    if ! sudo -v; then
+        die "sudo 验证失败"
+    fi
+}
+
 check_sddm() {
     if ! command -v sddm >/dev/null 2>&1 \
-        && [ ! -e /usr/lib/systemd/system/sddm.service ] \
-        && [ ! -e /lib/systemd/system/sddm.service ]; then
-        die "SDDM is not installed on this system. Install SDDM first, then re-run this script."
+        && [[ ! -e /usr/lib/systemd/system/sddm.service ]] \
+        && [[ ! -e /lib/systemd/system/sddm.service ]]; then
+        die "未检测到 SDDM；请先安装 SDDM 再运行本脚本。"
     fi
 
     local target=""
-    if [ -L /etc/systemd/system/display-manager.service ]; then
+    if [[ -L /etc/systemd/system/display-manager.service ]]; then
         target=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)
-    elif [ -f /etc/systemd/system/display-manager.service ]; then
+    elif [[ -f /etc/systemd/system/display-manager.service ]]; then
         if grep -qi 'sddm' /etc/systemd/system/display-manager.service; then
             target="sddm"
         else
@@ -68,438 +116,1473 @@ check_sddm() {
         fi
     fi
 
-    if [ -n "$target" ]; then
-        case "$target" in
+    if [[ -n $target ]]; then
+        case $target in
             *sddm*) ;;
-            *) die "The active display manager is not SDDM (${target}). Refusing to install an SDDM theme." ;;
+            *) die "当前显示管理器不是 SDDM（$target）；拒绝修改登录主题。" ;;
         esac
     fi
 }
 
-# Prefer the greeter binary that is actually present; fall back to the version.
-detect_qt() {
-    if command -v sddm-greeter-qt6 >/dev/null 2>&1; then
-        printf '6\n'
-        return 0
-    fi
-    if command -v sddm-greeter >/dev/null 2>&1; then
-        printf '5\n'
-        return 0
-    fi
+# ------------------------------------------------------------------ backups
 
-    local version
-    version=$(sddm --version 2>/dev/null | awk 'NR == 1 { print $NF }' || true)
-    if [ -n "$version" ] && printf '0.21\n%s\n' "$version" | sort -V -C 2>/dev/null; then
-        printf '6\n'
+backup_reset() {
+    backup_dir=""
+    backup_label=""
+    backup_started=0
+    backup_sealed=0
+    sddm_config_backed_up=0
+    backup_seen=()
+}
+
+backup_begin() {
+    local label="${1:-mksddm}"
+    if ((backup_started)); then
+        return 0
+    fi
+    backup_started=1
+    backup_sealed=0
+    backup_dir=""
+    backup_label="$label"
+    backup_seen=()
+}
+
+backup_contains_path() {
+    local path="$1"
+    [[ -n $backup_dir && -f $backup_dir/manifest.tsv ]] || return 1
+    awk -F '\t' -v p="$path" '$2 == p { found=1 } END { exit(found ? 0 : 1) }' \
+        "$backup_dir/manifest.tsv"
+}
+
+write_restore_script() {
+    local dir="$1"
+    cat > "$dir/restore.sh" <<'RESTORE'
+#!/usr/bin/env bash
+# Generated by mksddm install.sh — restore this backup snapshot.
+set -euo pipefail
+
+backup_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+manifest="$backup_dir/manifest.tsv"
+assume_yes=0
+dry_run=0
+
+usage() {
+    cat <<EOF
+用法：$(basename "$0") [--yes] [--dry-run]
+
+把本备份中的所有路径恢复到备份时的状态。
+  -y, --yes      不询问确认
+  -n, --dry-run  只打印将要执行的操作
+  -h, --help     显示帮助
+EOF
+}
+
+while (($#)); do
+    case $1 in
+        -y|--yes) assume_yes=1 ;;
+        -n|--dry-run) dry_run=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) printf '未知参数：%s\n' "$1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if ((EUID == 0)); then
+    printf '请以桌面用户运行本脚本；需要 root 的路径会自动调用 sudo。\n' >&2
+    exit 1
+fi
+
+[[ -f $manifest ]] || { printf '找不到备份清单：%s\n' "$manifest" >&2; exit 1; }
+if [[ ! -f $backup_dir/status.txt ]]; then
+    printf '警告：备份未标记为完整，可能只包含部分路径。\n' >&2
+fi
+
+label=$(cat "$backup_dir/label.txt" 2>/dev/null || true)
+created=$(cat "$backup_dir/created.txt" 2>/dev/null || true)
+count=$(wc -l < "$manifest")
+
+printf '备份目录：%s\n' "$backup_dir"
+printf '类型：%s\n' "${label:-未命名}"
+printf '时间：%s\n' "${created:-未知}"
+printf '路径数：%s\n\n' "$count"
+
+if ((!assume_yes && !dry_run)); then
+    if [[ -t 0 ]]; then
+        printf '恢复以上路径到备份时的状态？[y/N] ' >&2
+        read -r answer || answer=""
+        [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || {
+            printf '已取消。\n' >&2
+            exit 0
+        }
     else
-        printf '5\n'
+        printf '非交互环境：请加 --yes 确认。\n' >&2
+        exit 1
+    fi
+fi
+
+if ((!dry_run)) && grep -q $'^system\t' "$manifest"; then
+    sudo -v || { printf 'sudo 验证失败，未恢复任何文件。\n' >&2; exit 1; }
+fi
+
+as_scope() {
+    local scope="$1"
+    shift
+    if [[ $scope == system ]]; then
+        sudo "$@"
+    else
+        "$@"
     fi
 }
 
-# Emit "tag<TAB>name<TAB>asset<TAB>url" for every downloadable theme asset.
-parse_releases() {
-    if command -v jq >/dev/null 2>&1; then
-        jq -r '
-            .[]
-            | select(.tag_name | startswith("theme-")) as $rel
-            | $rel.assets[]?
-            | select(.name | test("\\.(tar\\.gz|tgz)$"))
-            | [$rel.tag_name, ($rel.name // $rel.tag_name), .name, .browser_download_url]
-            | @tsv
-        '
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 -I -c '
-import json, sys
+restore_one() {
+    local scope="$1" path="$2" present="$3"
+    local src="$backup_dir/$scope$path"
 
-for rel in json.load(sys.stdin):
-    tag = rel.get("tag_name") or ""
+    if [[ $path != /* ]]; then
+        printf '跳过非绝对路径：%s\n' "$path" >&2
+        return 1
+    fi
+    case "/$path/" in
+        */../*)
+            printf '跳过不安全路径：%s\n' "$path" >&2
+            return 1
+            ;;
+    esac
+
+    if [[ $present == 1 ]]; then
+        if [[ ! -e $src && ! -L $src ]]; then
+            printf '缺少备份内容：%s\n' "$src" >&2
+            return 1
+        fi
+        if ((dry_run)); then
+            printf '将恢复 %s（%s）\n' "$path" "$scope"
+            return 0
+        fi
+        as_scope "$scope" rm -rf -- "$path"
+        as_scope "$scope" mkdir -p -- "$(dirname -- "$path")"
+        as_scope "$scope" cp -a -- "$src" "$path"
+        printf '已恢复 %s\n' "$path"
+    else
+        if ((dry_run)); then
+            printf '将删除 %s（备份时不存在，%s）\n' "$path" "$scope"
+            return 0
+        fi
+        as_scope "$scope" rm -rf -- "$path"
+        printf '已删除 %s（备份时不存在）\n' "$path"
+    fi
+}
+
+fail=0
+while IFS=$'\t' read -r scope path present _kind; do
+    [[ -n $scope && -n $path ]] || continue
+    restore_one "$scope" "$path" "$present" || fail=1
+done < "$manifest"
+
+if ((fail)); then
+    printf '\n部分路径恢复失败，请检查上面的错误。\n' >&2
+    exit 1
+fi
+
+if ((dry_run)); then
+    printf '\n预览完成（未修改任何文件）。\n'
+else
+    printf '\n恢复完成。\n'
+    printf '建议注销并重新登录（或重启）使 SDDM/Plasma 读取恢复后的文件。\n'
+fi
+printf '备份仍保留在：%s\n' "$backup_dir"
+RESTORE
+    chmod 700 -- "$dir/restore.sh"
+}
+
+backup_ensure_dir() {
+    if [[ -n $backup_dir ]]; then
+        return 0
+    fi
+    local stamp
+    mkdir -p -- "$backup_state_root"
+    chmod 700 -- "$backup_state_root"
+    stamp=$(date +%Y%m%d-%H%M%S)
+    backup_dir=$(mktemp -d -- "$backup_state_root/$stamp.XXXXXX")
+    chmod 700 -- "$backup_dir"
+    : > "$backup_dir/manifest.tsv"
+    printf '%s\n' "${backup_label:-mksddm}" > "$backup_dir/label.txt"
+    date -Is > "$backup_dir/created.txt"
+    write_restore_script "$backup_dir"
+    info "安全备份目录：$backup_dir"
+}
+
+backup_path() {
+    local scope="$1" path="$2" kind dest
+    if ((backup_sealed)); then
+        die "内部错误：备份已封存，无法再加入 $path"
+    fi
+    [[ $path == /* ]] || die "内部错误：备份路径不是绝对路径：$path"
+    path="${path%/}"
+    [[ -n $path ]] || die "内部错误：备份路径为空"
+    case "/$path/" in
+        */../*) die "内部错误：备份路径不安全：$path" ;;
+    esac
+    backup_begin "mksddm"
+    if [[ -n ${backup_seen[$path]+x} ]]; then
+        return 0
+    fi
+    backup_seen[$path]=1
+
+    if [[ -L $path ]]; then
+        kind=symlink
+    elif [[ -d $path ]]; then
+        kind=dir
+    elif [[ -f $path ]]; then
+        kind=file
+    elif [[ -e $path ]]; then
+        kind=other
+    else
+        kind=absent
+    fi
+
+    backup_ensure_dir
+    if [[ $kind == absent ]]; then
+        printf '%s\t%s\t0\tabsent\n' "$scope" "$path" >> "$backup_dir/manifest.tsv"
+        return 0
+    fi
+
+    dest="$backup_dir/$scope$path"
+    mkdir -p -- "$(dirname -- "$dest")"
+    if [[ $scope == system ]]; then
+        require_sudo
+        sudo cp -a -- "$path" "$dest"
+    else
+        cp -a -- "$path" "$dest"
+    fi
+    printf '%s\t%s\t1\t%s\n' "$scope" "$path" "$kind" >> "$backup_dir/manifest.tsv"
+}
+
+backup_seal() {
+    if ((!backup_started)); then
+        return 0
+    fi
+    if [[ -z $backup_dir ]]; then
+        backup_started=0
+        return 0
+    fi
+    printf 'complete\n' > "$backup_dir/status.txt"
+    backup_sealed=1
+    ln -sfn -- "$backup_dir" "$backup_state_root/latest"
+    local count
+    count=$(wc -l < "$backup_dir/manifest.tsv")
+    info "已备份 $count 个路径到：$backup_dir"
+    info "恢复原始基线：./restore.sh    恢复此快照：$backup_dir/restore.sh"
+}
+
+ensure_sddm_config_backup() {
+    if ((sddm_config_backed_up)); then
+        return 0
+    fi
+    if ((!backup_started)); then
+        ensure_baseline
+    fi
+    if ((backup_sealed)); then
+        backup_reset
+    fi
+    backup_begin "SDDM 配置"
+    backup_path system /etc/sddm.conf
+    backup_path system /etc/sddm.conf.d
+    sddm_config_backed_up=1
+    backup_seal
+}
+
+backup_avatar_system_files() {
+    backup_path system /etc/sddm.conf
+    backup_path system /etc/sddm.conf.d
+    backup_path system "$SDDM_THEMES/Apple-Sequoia-v1.Plasma6"
+    backup_path system "$KIRIGAMI_COMP/Avatar.qml"
+    backup_path system "$KIRIGAMI_COMP/qmldir"
+    backup_path system "$BREEZE_COMP/UserDelegate.qml"
+    backup_path system "$BREEZE_COMP/qmldir"
+    sddm_config_backed_up=1
+}
+
+backup_avatar_user_files() {
+    backup_path user "$HOME/.local/share/avatar-nocrop"
+    backup_path user "$HOME/.local/lib/avatar-nocrop"
+    backup_path user "$HOME/.local/bin/systemsettings"
+    backup_path user "$HOME/.local/bin/kcmshell6"
+    backup_path user "$HOME/.config/plasma-workspace/env/10-avatar-nocrop-path.sh"
+    backup_path user "$HOME/.local/share/applications/systemsettings.desktop"
+    backup_path user "$HOME/.local/share/applications/kcm_users.desktop"
+    backup_path user "$HOME/Pictures/puppy.gif"
+}
+
+ensure_user_lock_backup() {
+    local dir
+    if ((!backup_started)); then
+        ensure_baseline
+    fi
+    dir=$(lock_shell_dir)
+    if backup_contains_path "$dir"; then
+        return 0
+    fi
+    if ((backup_sealed)); then
+        backup_reset
+    fi
+    backup_begin "Plasma 锁屏"
+    backup_path user "$dir"
+    backup_seal
+}
+
+# The baseline is the state before install.sh first changed anything. It is
+# created lazily, once, and kept across runs; restore.sh uses it by default.
+ensure_baseline() {
+    local baseline="$backup_state_root/baseline"
+    if [[ -x $baseline/restore.sh && -f $baseline/status.txt ]]; then
+        return 0
+    fi
+    if ((backup_started)); then
+        warn "已有备份正在进行，跳过原始基线的创建。"
+        return 0
+    fi
+
+    backup_reset
+    backup_begin "原始状态（脚本首次修改前）"
+    backup_path system /etc/sddm.conf
+    backup_path system /etc/sddm.conf.d
+    backup_path system "$SDDM_THEMES"
+    backup_path system "$KIRIGAMI_COMP/Avatar.qml"
+    backup_path system "$KIRIGAMI_COMP/qmldir"
+    backup_path system "$BREEZE_COMP/UserDelegate.qml"
+    backup_path system "$BREEZE_COMP/qmldir"
+    backup_path system "/var/lib/AccountsService/icons/$(id -un)"
+    backup_path user "$(lock_shell_dir)"
+    backup_avatar_user_files
+    backup_seal
+
+    if [[ -n $backup_dir && -f $backup_dir/status.txt ]]; then
+        : > "$backup_dir/baseline"
+        ln -sfn -- "$backup_dir" "$baseline"
+        info "已建立原始基线：$backup_dir"
+    else
+        warn "原始基线创建失败；请检查磁盘空间和权限。"
+    fi
+    backup_reset
+}
+
+# ------------------------------------------------------------------ network
+
+fetch_github() {
+    local url="$1" out="$2"
+    local -a args=(
+        -fsSL --retry 2 --connect-timeout 20
+        -H 'Accept: application/vnd.github+json'
+        -H 'User-Agent: mksddm-install'
+    )
+    [[ -n ${GITHUB_TOKEN:-} ]] && args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    if ! curl "${args[@]}" -o "$out" "$url"; then
+        rm -f -- "$out"
+        return 1
+    fi
+}
+
+download() {
+    local url="$1" out="$2" what="$3"
+    local -a args=(-fL --retry 3 --connect-timeout 20 -o "$out")
+    if [[ -t 2 ]]; then
+        args+=(--progress-bar)
+    else
+        args+=(-sS)
+    fi
+    info "下载 $what ..."
+    if ! curl "${args[@]}" "$url"; then
+        die "下载失败：$url"
+    fi
+    [[ -s $out ]] || die "下载内容为空：$url"
+}
+
+extract_tar() {
+    local archive="$1" dest="$2" listing
+    listing=$(tar -tzf "$archive") || die "不是有效的 tar.gz：$archive"
+    # Refuse absolute paths and ".." components before extracting.
+    if grep -Eq '(^/)|(^|/)\.\.(/|$)' <<< "$listing"; then
+        die "压缩包包含不安全的路径，拒绝解压：$archive"
+    fi
+    mkdir -p -- "$dest"
+    tar -xzf "$archive" -C "$dest" --no-same-owner
+}
+
+parse_sddm_releases() {
+    local json="$1" suffix="$2"
+    python3 -I - "$json" "$suffix" <<'PY'
+import json
+import sys
+
+path, suffix = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as handle:
+        releases = json.load(handle)
+except Exception as exc:
+    sys.exit(f"无法解析 GitHub API 返回：{exc}")
+
+if not isinstance(releases, list):
+    sys.exit("GitHub API 没有返回 Release 列表（可能触发了速率限制）")
+
+for release in releases:
+    if release.get("draft") or release.get("prerelease"):
+        continue
+    tag = release.get("tag_name") or ""
     if not tag.startswith("theme-"):
         continue
-    name = (rel.get("name") or tag).replace("\t", " ").replace("\n", " ").replace("\r", " ")
-    for asset in rel.get("assets") or []:
-        asset_name = asset.get("name") or ""
-        if not (asset_name.endswith(".tar.gz") or asset_name.endswith(".tgz")):
-            continue
+    family = tag[len("theme-"):]
+    for asset in release.get("assets") or []:
+        name = asset.get("name") or ""
         url = asset.get("browser_download_url") or ""
-        print("\t".join((tag, name, asset_name, url)))
-'
+        if name.endswith(suffix) and url:
+            variant = name[:-len(suffix)]
+            print("\t".join((tag, family, variant, url, name)))
+PY
+}
+
+parse_lock_releases() {
+    local json="$1"
+    python3 -I - "$json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as handle:
+        releases = json.load(handle)
+except Exception as exc:
+    sys.exit(f"无法解析 GitHub API 返回：{exc}")
+
+if not isinstance(releases, list):
+    sys.exit("GitHub API 没有返回 Release 列表（可能触发了速率限制）")
+
+for release in releases:
+    if release.get("draft") or release.get("prerelease"):
+        continue
+    tag = release.get("tag_name") or ""
+    display = release.get("name") or tag
+    asset = None
+    for candidate in release.get("assets") or []:
+        name = candidate.get("name") or ""
+        if not name.endswith(".tar.gz"):
+            continue
+        if asset is None:
+            asset = candidate
+        if name == "plasma-lock.tar.gz":
+            asset = candidate
+            break
+    if not tag or not asset or not asset.get("browser_download_url"):
+        continue
+    print("\t".join((tag, display, asset["browser_download_url"], asset["name"])))
+PY
+}
+
+# ------------------------------------------------------------------ SDDM
+
+greeter_kind() {
+    if [[ -n ${MKSDDM_GREETER:-} ]]; then
+        case $MKSDDM_GREETER in
+            qt5|qt6) printf '%s' "$MKSDDM_GREETER"; return 0 ;;
+            *) die "MKSDDM_GREETER 只能是 qt5 或 qt6" ;;
+        esac
+    fi
+
+    local candidate
+    for candidate in \
+        /usr/bin/sddm-greeter-qt6 \
+        /usr/lib/sddm/sddm-greeter-qt6 \
+        /usr/libexec/sddm-greeter-qt6
+    do
+        [[ -x $candidate ]] && { printf 'qt6'; return 0; }
+    done
+    for candidate in \
+        /usr/bin/sddm-greeter \
+        /usr/lib/sddm/sddm-greeter \
+        /usr/libexec/sddm-greeter
+    do
+        [[ -x $candidate ]] && { printf 'qt5'; return 0; }
+    done
+
+    local version minor
+    version=$(sddm --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n1 || true)
+    if [[ $version == 0.* ]]; then
+        minor=${version#0.}
+        if ((minor >= 21)); then
+            printf 'qt6'
+        else
+            printf 'qt5'
+        fi
+    elif [[ -n $version ]]; then
+        printf 'qt6'
     else
-        die "jq or python3 is required to read the GitHub release list."
+        # Plasma 6 distros ship the Qt6 greeter; default to it.
+        printf 'qt6'
     fi
 }
 
-# Download every page of the releases API into a TSV file.
-fetch_releases() {
-    local out=$1
-    local page=1
-    local headers body
-    local -a curl_args
+sddm_config_files() {
+    local -a files=()
+    local file
+    [[ -f /etc/sddm.conf ]] && files+=(/etc/sddm.conf)
+    while IFS= read -r file; do
+        files+=("$file")
+    done < <(find /etc/sddm.conf.d -maxdepth 1 -type f -name '*.conf' 2>/dev/null | sort)
+    printf '%s\n' "${files[@]-}"
+}
 
-    : > "$out"
-    while :; do
-        headers="${WORK_DIR}/headers.${page}"
-        body="${WORK_DIR}/page.${page}.json"
-        curl_args=(-fsSL --retry 2 --connect-timeout 15 -H 'Accept: application/vnd.github+json')
-        if [ -n "${GITHUB_TOKEN:-}" ]; then
-            curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+sddm_current_theme() {
+    local file value current=""
+    while IFS= read -r file; do
+        [[ -n $file && -r $file ]] || continue
+        value=$(sed -n 's/^[[:space:]]*Current=//p' "$file" | tail -n1)
+        if [[ -n $value ]]; then
+            current=$value
         fi
+    done < <(sddm_config_files)
+    printf '%s' "$current"
+}
 
-        if ! curl "${curl_args[@]}" -D "$headers" -o "$body" \
-            "${API_URL}?per_page=100&page=${page}"; then
-            die "Could not fetch ${API_URL}. Check your network connection; if the unauthenticated GitHub API rate limit is exhausted, set GITHUB_TOKEN and retry."
+# The last file (in SDDM's sorted read order) that sets Current= wins.
+# Edit that file, or the last [Theme] section, or create kde_settings.conf.
+sddm_theme_config_file() {
+    local file last_current="" last_theme=""
+    while IFS= read -r file; do
+        [[ -n $file && -r $file ]] || continue
+        if grep -qE '^[[:space:]]*\[Theme\]' "$file"; then
+            last_theme=$file
         fi
+        if grep -qE '^[[:space:]]*Current=' "$file"; then
+            last_current=$file
+        fi
+    done < <(sddm_config_files)
+    if [[ -n $last_current ]]; then
+        printf '%s' "$last_current"
+    elif [[ -n $last_theme ]]; then
+        printf '%s' "$last_theme"
+    else
+        printf '/etc/sddm.conf.d/kde_settings.conf'
+    fi
+}
 
-        parse_releases < "$body" >> "$out"
-
-        if grep -Eqi '^link:.*rel="next"' "$headers"; then
-            page=$((page + 1))
+set_sddm_theme() {
+    local theme="$1"
+    local conf stamp
+    [[ $theme =~ ^[A-Za-z0-9._+-]+$ ]] || die "非法的主题名：$theme"
+    ensure_sddm_config_backup
+    require_sudo
+    conf=$(sddm_theme_config_file)
+    stamp=$(date +%Y%m%d-%H%M%S)
+    sudo mkdir -p /etc/sddm.conf.d
+    if [[ -f $conf ]]; then
+        sudo cp -a -- "$conf" "$conf.bak-$stamp"
+        if grep -qE '^[[:space:]]*Current=' "$conf"; then
+            sudo sed -i -E "s|^[[:space:]]*Current=.*|Current=${theme}|" "$conf"
+        elif grep -qE '^[[:space:]]*\[Theme\]' "$conf"; then
+            sudo sed -i -E "/^[[:space:]]*\[Theme\]/a Current=${theme}" "$conf"
         else
+            printf '\n[Theme]\nCurrent=%s\n' "$theme" | sudo tee -a "$conf" >/dev/null
+        fi
+    else
+        printf '[Theme]\nCurrent=%s\n' "$theme" | sudo tee "$conf" >/dev/null
+    fi
+    info "SDDM 当前主题已设为：$theme"
+    info "配置：$conf（下次注销/重启后生效）"
+}
+
+sddm_choose_installed() {
+    local -a ids=() names=() qtvers=()
+    local dir id name qtver current choice idx
+    local kind
+    kind=$(greeter_kind)
+    current=$(sddm_current_theme)
+
+    for dir in /usr/share/sddm/themes/*/; do
+        [[ -f $dir/metadata.desktop ]] || continue
+        id=$(basename -- "$dir")
+        name=$(sed -n 's/^[[:space:]]*Name=//p' "$dir/metadata.desktop" | head -n1)
+        qtver=$(sed -n 's/^[[:space:]]*QtVersion=//p' "$dir/metadata.desktop" | head -n1)
+        [[ -n $name ]] || name=$id
+        ids+=("$id")
+        names+=("$name")
+        qtvers+=("$qtver")
+    done
+
+    if ((${#ids[@]} == 0)); then
+        warn "没有找到已安装的 SDDM 主题。"
+        return 0
+    fi
+
+    section "已安装的 SDDM 主题（greeter：$kind）"
+    for idx in "${!ids[@]}"; do
+        name="${names[$idx]}"
+        [[ ${ids[$idx]} == "$current" ]] && name+="  *当前*"
+        if [[ $kind == qt6 && ${qtvers[$idx]} != 6 ]]; then
+            name+="  [可能仅 Qt5]"
+        elif [[ $kind == qt5 && ${qtvers[$idx]} == 6 ]]; then
+            name+="  [仅 Qt6]"
+        fi
+        printf '  %2d) %s (%s)\n' "$((idx + 1))" "$name" "${ids[$idx]}"
+    done
+    printf '   0) 返回\n'
+
+    while true; do
+        printf '选择主题 [0-%d]: ' "${#ids[@]}" >&2
+        read -r choice || return 0
+        [[ $choice == 0 ]] && return 0
+        if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#ids[@]})); then
+            idx=$((choice - 1))
             break
         fi
+        warn "请输入有效编号。"
     done
+
+    if [[ $kind == qt6 && ${qtvers[$idx]} != 6 ]]; then
+        warn "该主题没有 QtVersion=6 标记，可能只支持 Qt5；在 Qt6 greeter 上可能导致黑屏。"
+        confirm "仍然选择 ${ids[$idx]}？" || return 0
+    elif [[ $kind == qt5 && ${qtvers[$idx]} == 6 ]]; then
+        warn "该主题是 Qt6 主题，Qt5 greeter 可能无法加载。"
+        confirm "仍然选择 ${ids[$idx]}？" || return 0
+    fi
+    set_sddm_theme "${ids[$idx]}"
 }
 
-declare -a TAGS=() NAMES=()
-declare -A ASSETS=() SEEN=()
+install_sddm_theme() {
+    local variant="$1" url="$2" asset="$3"
+    local tmp metadata theme_dir theme_id installed_main
+    local -a metadata_files=()
+    local reapply_avatar_patch=0
+    need curl tar
+    require_sudo
 
-load_releases() {
-    local tag name asset url
-    while IFS=$'\t' read -r tag name asset url; do
-        [ -n "$tag" ] || continue
-        if [ -z "${SEEN[$tag]:-}" ]; then
-            SEEN[$tag]=1
-            TAGS+=("$tag")
-            NAMES+=("$name")
-            ASSETS[$tag]=""
-        fi
-        ASSETS[$tag]+="${asset}"$'\t'"${url}"$'\n'
-    done < "$1"
-}
+    tmp="$workdir/sddm-theme-$RANDOM"
+    mkdir -p -- "$tmp/download" "$tmp/extract"
+    download "$url" "$tmp/download/$asset" "$variant"
+    extract_tar "$tmp/download/$asset" "$tmp/extract"
 
-# Print "<qt5> <qt6> <unversioned>" build counts for a release.
-count_builds() {
-    local tag=$1
-    local asset rest
-    local n5=0 n6=0 nany=0
+    mapfile -t metadata_files < <(
+        find "$tmp/extract" -maxdepth 4 -type f -name metadata.desktop -print | sort
+    )
+    if ((${#metadata_files[@]} == 0)); then
+        die "主题包中没有 metadata.desktop：$asset"
+    fi
+    if ((${#metadata_files[@]} > 1)); then
+        die "主题包中包含多个主题，拒绝猜测要安装哪一个：$asset"
+    fi
+    metadata=${metadata_files[0]}
+    grep -q '^\[SddmGreeterTheme\]' "$metadata" \
+        || die "不是有效的 SDDM 主题（metadata.desktop 缺少 [SddmGreeterTheme]）：$asset"
+    theme_dir=${metadata%/*}
+    theme_id=$(sed -n 's/^[[:space:]]*Theme-Id=//p' "$metadata" | head -n1)
+    [[ -n $theme_id ]] || theme_id=$(basename -- "$theme_dir")
+    [[ $theme_id =~ ^[A-Za-z0-9._+-]+$ ]] || die "非法的 Theme-Id：$theme_id"
 
-    while IFS=$'\t' read -r asset rest; do
-        [ -n "$asset" ] || continue
-        if [[ "$asset" =~ -qt([56])\.(tar\.gz|tgz)$ ]]; then
-            if [ "${BASH_REMATCH[1]}" = "6" ]; then
-                n6=$((n6 + 1))
+    installed_main="$SDDM_THEMES/$theme_id/Main.qml"
+    if [[ $theme_id == Apple-Sequoia-v1.Plasma6 && -f $installed_main ]] \
+        && { grep -q 'AnimatedImage' "$installed_main" \
+            || [[ -f $SDDM_THEMES/$theme_id/Main.qml.bak-avatar-animation ]]; }; then
+        reapply_avatar_patch=1
+    fi
+
+    ensure_baseline
+
+    # Snapshot the theme that will be overwritten/created plus the SDDM
+    # configuration before touching anything.
+    if ((backup_sealed)); then
+        backup_reset
+    fi
+    backup_begin "SDDM 主题安装"
+    backup_path system "$SDDM_THEMES/$theme_id"
+    backup_path system /etc/sddm.conf
+    backup_path system /etc/sddm.conf.d
+    sddm_config_backed_up=1
+    backup_seal
+
+    info "安装主题到 $SDDM_THEMES/$theme_id"
+    sudo mkdir -p /usr/share/sddm/themes
+    # Merge instead of replacing, and keep an existing theme.conf.user
+    # (custom background) instead of overwriting it with the archive's copy.
+    if [[ -f /usr/share/sddm/themes/$theme_id/theme.conf.user && -f $theme_dir/theme.conf.user ]]; then
+        rm -f -- "$theme_dir/theme.conf.user"
+        info "保留现有的 theme.conf.user（自定义背景）。"
+    fi
+    sudo cp -a -- "$theme_dir/." "$SDDM_THEMES/$theme_id/"
+    sudo chown -R root:root "$SDDM_THEMES/$theme_id"
+    sudo chmod -R a+rX "$SDDM_THEMES/$theme_id"
+    set_sddm_theme "$theme_id"
+
+    # Installing the stock Apple-Sequoia theme replaces the animated-avatar
+    # Main.qml. Reapply the patch automatically when it was present before.
+    if ((reapply_avatar_patch)); then
+        info "检测到动态/透明头像补丁，重新应用到 Apple-Sequoia SDDM 主题..."
+        local bundle patched_main
+        if bundle=$(prepare_avatar_bundle); then
+            patched_main="$bundle/system-files/usr/share/sddm/themes/Apple-Sequoia-v1.Plasma6/Main.qml"
+            if [[ -f $patched_main ]]; then
+                sudo cp -a -- "$patched_main" "$installed_main"
+                sudo chown root:root "$installed_main"
+                info "已重新应用 SDDM 动态头像补丁。"
             else
-                n5=$((n5 + 1))
+                warn "avatar bundle 中没有打补丁的 Main.qml。"
             fi
         else
-            nany=$((nany + 1))
+            warn "无法获取头像补丁；请稍后运行选项 3 重新应用。"
         fi
-    done <<< "${ASSETS[$tag]:-}"
-
-    printf '%s %s %s\n' "$n5" "$n6" "$nany"
+    fi
 }
 
-has_compatible_asset() {
-    local tag=$1 want=$2
-    local n5 n6 nany
-    read -r n5 n6 nany < <(count_builds "$tag")
+sddm_choose_download() {
+    local kind suffix json entries
+    local -a order=()
+    declare -A display_of=() count_of=()
+    local tag display variant url name line choice idx chosen_tag
+    local -a sorted=() vlines=()
 
-    if [ "$want" = "6" ] && [ "$n6" -gt 0 ]; then
+    need curl tar python3
+    kind=$(greeter_kind)
+    suffix="-${kind}.tar.gz"
+    info "检测到 SDDM greeter：$kind"
+
+    json="$workdir/sddm-releases.json"
+    entries="$workdir/sddm-entries.tsv"
+    if ! fetch_github "$API/repos/$SDDM_REPO/releases?per_page=100" "$json"; then
+        warn "无法获取 GitHub Release 列表（网络或 API 速率限制）。"
+        warn "可以改用「已安装的主题」，或稍后重试。"
         return 0
     fi
-    if [ "$want" = "5" ] && [ "$n5" -gt 0 ]; then
+    if ! parse_sddm_releases "$json" "$suffix" > "$entries"; then
+        warn "解析 Release 列表失败。"
         return 0
     fi
-    [ "$nany" -gt 0 ]
-}
+    if [[ ! -s $entries ]]; then
+        warn "没有找到适用于 $kind greeter 的下载主题。"
+        return 0
+    fi
 
-print_menu() {
-    local greeter_qt=$1
-    local i tag name n5 n6 nany avail marker
-
-    printf '  %3s  %-34s %s\n' "#" "Theme" "Builds"
-    printf '  %3s  %-34s %s\n' "---" "----------------------------------" "------"
-    for i in "${!TAGS[@]}"; do
-        tag=${TAGS[$i]}
-        name=${NAMES[$i]}
-        read -r n5 n6 nany < <(count_builds "$tag")
-
-        if [ "$n5" -gt 0 ] && [ "$n6" -gt 0 ]; then
-            avail="Qt5 + Qt6"
-        elif [ "$n6" -gt 0 ]; then
-            avail="Qt6 only"
-        elif [ "$n5" -gt 0 ]; then
-            avail="Qt5 only"
-        else
-            avail="unversioned"
+    while IFS=$'\t' read -r tag display variant url name; do
+        [[ -n $tag ]] || continue
+        if [[ -z ${display_of[$tag]+x} ]]; then
+            order+=("$tag")
+            display_of[$tag]=$display
+            count_of[$tag]=0
         fi
+        count_of[$tag]=$((count_of[$tag] + 1))
+    done < "$entries"
 
-        marker=""
-        if { [ "$greeter_qt" = "6" ] && { [ "$n6" -gt 0 ] || [ "$nany" -gt 0 ]; }; } \
-            || { [ "$greeter_qt" = "5" ] && { [ "$n5" -gt 0 ] || [ "$nany" -gt 0 ]; }; }; then
-            marker=" *"
+    while IFS= read -r line; do
+        sorted+=("$line")
+    done < <(
+        for tag in "${order[@]}"; do
+            printf '%s\t%s\n' "${display_of[$tag]}" "$tag"
+        done | sort -f
+    )
+
+    section "可下载的 SDDM 主题（greeter：$kind）"
+    for idx in "${!sorted[@]}"; do
+        IFS=$'\t' read -r display tag <<< "${sorted[$idx]}"
+        if ((count_of[$tag] > 1)); then
+            display+=" (${count_of[$tag]} 个变体)"
         fi
-
-        printf '  %3d)  %-34s %s%s\n' "$((i + 1))" "$name" "$avail" "$marker"
+        printf '  %2d) %s\n' "$((idx + 1))" "$display"
     done
-    printf '\n  * usable with your Qt%s greeter\n\n' "$greeter_qt"
-}
+    printf '   0) 返回\n'
 
-# Fill MATCHES with "asset<TAB>url" entries that fit the local greeter.
-collect_matches() {
-    local tag=$1 want=$2
-    local asset url qt
-
-    MATCHES=()
-    while IFS=$'\t' read -r asset url; do
-        [ -n "$asset" ] || continue
-        qt=""
-        if [[ "$asset" =~ -qt([56])\.(tar\.gz|tgz)$ ]]; then
-            qt=${BASH_REMATCH[1]}
+    while true; do
+        printf '选择主题 [0-%d]: ' "${#sorted[@]}" >&2
+        read -r choice || return 0
+        [[ $choice == 0 ]] && return 0
+        if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#sorted[@]})); then
+            break
         fi
-        if [ -z "$qt" ] || [ "$qt" = "$want" ]; then
-            MATCHES+=("${asset}"$'\t'"${url}")
-        fi
-    done <<< "${ASSETS[$tag]:-}"
-}
-
-# Set the [Theme] Current= entry, preserving any other settings in the file.
-set_current_theme() {
-    local theme_name=$1
-    local tmp_conf
-
-    mkdir -p "$CONF_DIR"
-    if [ -f "$CONF_FILE" ]; then
-        tmp_conf="${WORK_DIR}/theme.conf"
-        if ! awk -v name="$theme_name" '
-            BEGIN { in_theme = 0; seen = 0 }
-            /^[[:space:]]*\[/ {
-                in_theme = ($0 ~ /^[[:space:]]*\[Theme\][[:space:]]*$/)
-            }
-            in_theme && /^[[:space:]]*Current[[:space:]]*=/ {
-                if (!seen) {
-                    print "Current=" name
-                    seen = 1
-                }
-                next
-            }
-            { print }
-            END {
-                if (!seen) {
-                    print ""
-                    print "[Theme]"
-                    print "Current=" name
-                }
-            }
-        ' "$CONF_FILE" > "$tmp_conf"; then
-            die "Could not update ${CONF_FILE}."
-        fi
-        mv -- "$tmp_conf" "$CONF_FILE"
-    else
-        printf '[Theme]\nCurrent=%s\n' "$theme_name" > "$CONF_FILE"
-    fi
-    chmod 644 "$CONF_FILE"
-}
-
-main() {
-    case "${1:-}" in
-        "") ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            die "Unknown option: $1 (try --help)"
-            ;;
-    esac
-
-    check_sddm
-
-    if [ "$EUID" -ne 0 ]; then
-        if command -v sudo >/dev/null 2>&1; then
-            info "Root privileges are required; re-running with sudo..."
-            if [ -n "${GITHUB_TOKEN:-}" ]; then
-                exec sudo --preserve-env=GITHUB_TOKEN -- bash "$0" "$@"
-            fi
-            exec sudo -- bash "$0" "$@"
-        fi
-        die "Please run as root: sudo bash $0"
-    fi
-
-    if ! command -v curl >/dev/null 2>&1; then
-        die "curl is required to download releases."
-    fi
-
-    local greeter_qt
-    greeter_qt=$(detect_qt)
-    info "Detected SDDM greeter: Qt${greeter_qt}"
-
-    WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mksddm-install.XXXXXX")
-    local raw="${WORK_DIR}/releases.tsv"
-
-    info "Fetching releases from github.com/${REPO} ..."
-    fetch_releases "$raw"
-    load_releases "$raw"
-    if [ "${#TAGS[@]}" -eq 0 ]; then
-        die "No theme releases were found."
-    fi
-    info "Found ${#TAGS[@]} theme releases (newest first; non-theme releases are skipped)."
-    printf '\n'
-
-    local choice idx tag name
-    while :; do
-        print_menu "$greeter_qt"
-        read -r -p "Select a theme [1-${#TAGS[@]}] (q to quit): " choice || {
-            printf '\n'
-            exit 0
-        }
-        case "$choice" in
-            q|Q|quit|exit) exit 0 ;;
-        esac
-
-        if ! [[ "$choice" =~ ^[0-9]+$ ]] \
-            || ((10#$choice < 1 || 10#$choice > ${#TAGS[@]})); then
-            warn "Invalid selection."
-            printf '\n'
-            continue
-        fi
-
-        idx=$((10#$choice - 1))
-        tag=${TAGS[$idx]}
-        name=${NAMES[$idx]}
-
-        if ! has_compatible_asset "$tag" "$greeter_qt"; then
-            warn "'${name}' has no build for your Qt${greeter_qt} greeter. Choose another theme."
-            printf '\n'
-            continue
-        fi
-        break
+        warn "请输入有效编号。"
     done
+    IFS=$'\t' read -r display chosen_tag <<< "${sorted[$((choice - 1))]}"
 
-    collect_matches "$tag" "$greeter_qt"
-    if [ "${#MATCHES[@]}" -eq 0 ]; then
-        die "'${name}' has no build for your Qt${greeter_qt} greeter."
+    mapfile -t vlines < <(awk -F '\t' -v tag="$chosen_tag" '$1 == tag {print $3 "\t" $4 "\t" $5}' "$entries")
+    if ((${#vlines[@]} == 0)); then
+        warn "没有找到 $display 的下载资源。"
+        return 0
     fi
-
-    local selected asset url
-    if [ "${#MATCHES[@]}" -eq 1 ]; then
-        selected=${MATCHES[0]}
-        asset=${selected%%$'\t'*}
-        url=${selected#*$'\t'}
-        info "Selected: ${asset}"
-    else
-        local i base
-        local -a labels=()
-        for selected in "${MATCHES[@]}"; do
-            base=${selected%%$'\t'*}
-            base=${base%.tar.gz}
-            base=${base%.tgz}
-            base=${base%-qt5}
-            base=${base%-qt6}
-            labels+=("$base")
+    if ((${#vlines[@]} > 1)); then
+        section "$display 的变体"
+        for idx in "${!vlines[@]}"; do
+            IFS=$'\t' read -r variant url name <<< "${vlines[$idx]}"
+            printf '  %2d) %s\n' "$((idx + 1))" "$variant"
         done
-
-        printf '\nMultiple Qt%s builds are available for %s:\n\n' "$greeter_qt" "$name"
-        for i in "${!MATCHES[@]}"; do
-            printf '  %3d)  %s\n' "$((i + 1))" "${labels[$i]}"
-        done
-        printf '\n'
-
-        local variant_choice
-        while :; do
-            read -r -p "Select a build [1-${#MATCHES[@]}] (q to quit): " variant_choice || {
-                printf '\n'
-                exit 0
-            }
-            case "$variant_choice" in
-                q|Q|quit|exit) exit 0 ;;
-            esac
-            if [[ "$variant_choice" =~ ^[0-9]+$ ]] \
-                && ((10#$variant_choice >= 1 && 10#$variant_choice <= ${#MATCHES[@]})); then
+        printf '   0) 返回\n'
+        while true; do
+            printf '选择变体 [0-%d]: ' "${#vlines[@]}" >&2
+            read -r choice || return 0
+            [[ $choice == 0 ]] && return 0
+            if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#vlines[@]})); then
                 break
             fi
-            warn "Invalid selection."
+            warn "请输入有效编号。"
         done
-
-        selected=${MATCHES[$((10#$variant_choice - 1))]}
-        asset=${selected%%$'\t'*}
-        url=${selected#*$'\t'}
-        info "Selected: ${asset}"
+        IFS=$'\t' read -r variant url name <<< "${vlines[$((choice - 1))]}"
+    else
+        IFS=$'\t' read -r variant url name <<< "${vlines[0]}"
     fi
 
-    printf '\nDownloading %s ...\n' "$asset"
-    local archive="${WORK_DIR}/theme.tar.gz"
-    if ! curl -fL --retry 2 --connect-timeout 15 --progress-bar -o "$archive" -- "$url"; then
-        die "Download failed: ${url}"
-    fi
-    if [ ! -s "$archive" ]; then
-        die "Downloaded file is empty: ${url}"
-    fi
+    install_sddm_theme "$variant" "$url" "$name"
+}
 
-    if tar -tzf "$archive" | grep -Eq '(^/)|(^|/)\.\.(/|$)'; then
-        die "The archive contains unsafe paths; refusing to extract it."
-    fi
-
-    mkdir -p "${WORK_DIR}/extract"
-    if ! tar -xzf "$archive" -C "${WORK_DIR}/extract" --no-same-owner; then
-        die "Could not extract the theme archive."
-    fi
-
-    local -a md_files=()
-    mapfile -t md_files < <(find "${WORK_DIR}/extract" -maxdepth 2 -type f -name metadata.desktop | sort)
-    if [ "${#md_files[@]}" -eq 0 ]; then
-        die "The archive does not contain an SDDM theme (metadata.desktop not found)."
-    fi
-    if [ "${#md_files[@]}" -gt 1 ]; then
-        die "The archive contains more than one theme; refusing to guess."
-    fi
-
-    local theme_dir theme_name
-    theme_dir=$(dirname "${md_files[0]}")
-    theme_name=$(basename "$theme_dir")
-    case "$theme_name" in
-        ''|.|..|*/*)
-            die "Unsafe theme directory name: ${theme_name}"
-            ;;
-    esac
-    if ! grep -q '^\[SddmGreeterTheme\]' "$theme_dir/metadata.desktop"; then
-        die "'${theme_name}' is not a valid SDDM theme (missing [SddmGreeterTheme])."
-    fi
-
-    local target="${THEMES_DIR}/${theme_name}"
-    if [ -e "$target" ]; then
-        printf '\nTheme %s is already installed.\n' "$theme_name"
-        local reply
-        read -r -p "Overwrite it? [y/N] " reply || {
-            printf '\n'
-            exit 0
-        }
-        case "$reply" in
-            y|Y|yes|YES) ;;
-            *)
-                info "Nothing changed."
-                exit 0
-                ;;
+sddm_menu() {
+    local choice
+    while true; do
+        section "更换 SDDM 登录主题"
+        printf '  1) 从已安装的主题中选择（离线）\n'
+        printf '  2) 从 GitHub Releases 下载并安装\n'
+        printf '  0) 返回\n'
+        printf '请选择 [0-2]: ' >&2
+        read -r choice || return 0
+        case $choice in
+            1) sddm_choose_installed; return 0 ;;
+            2) sddm_choose_download; return 0 ;;
+            0) return 0 ;;
+            *) warn "请输入 0-2。" ;;
         esac
+    done
+}
+
+# ------------------------------------------------------------------ Plasma lock screen
+
+lock_shell_dir() {
+    printf '%s/plasma/shells/org.kde.plasma.desktop' \
+        "${XDG_DATA_HOME:-$HOME/.local/share}"
+}
+
+lock_lockscreen_dir() {
+    printf '%s/contents/lockscreen' "$(lock_shell_dir)"
+}
+
+lock_installed() {
+    [[ -f "$(lock_lockscreen_dir)/.sequoia-lock" ]]
+}
+
+lock_state_desc() {
+    local qml target
+    target=$(lock_shell_dir)
+    if [[ ! -e $target ]]; then
+        printf 'Plasma 默认锁屏'
+        return 0
     fi
-
-    mkdir -p "$THEMES_DIR"
-    rm -rf -- "$target"
-    if ! cp -a -- "$theme_dir" "$target"; then
-        die "Could not copy the theme to ${target}."
-    fi
-    chmod -R a+rX "$target"
-
-    set_current_theme "$theme_name"
-
-    printf '\nInstalled and activated %s.\n' "$theme_name"
-    printf '  Theme:  %s\n' "$target"
-    printf '  Config: %s\n' "$CONF_FILE"
-    printf '\nLog out or reboot to see it on the login screen.\n'
-    if command -v sddm-greeter-qt6 >/dev/null 2>&1; then
-        printf 'Preview from a terminal: sddm-greeter-qt6 --test-mode --theme %s\n' "$target"
-    elif command -v sddm-greeter >/dev/null 2>&1; then
-        printf 'Preview from a terminal: sddm-greeter --test-mode --theme %s\n' "$target"
+    qml="$(lock_lockscreen_dir)/LockScreen.qml"
+    if lock_installed; then
+        if [[ -f $qml ]] && ! grep -q 'id: avatarBackground' "$qml"; then
+            printf 'Sequoia 锁屏（透明头像）'
+        else
+            printf 'Sequoia 锁屏（白色圆盘）'
+        fi
+    else
+        printf '用户级锁屏覆盖（非 Sequoia）'
     fi
 }
 
-main "$@"
+latest_lock_entry() {
+    local json="$workdir/lock-latest.json"
+    local entries="$workdir/lock-latest.tsv"
+    if fetch_github "$API/repos/$LOCK_REPO/releases?per_page=100" "$json" \
+        && parse_lock_releases "$json" > "$entries" \
+        && [[ -s $entries ]]; then
+        head -n1 "$entries"
+        return 0
+    fi
+    # Offline / rate-limited fallback: the only published lock screen.
+    printf 'Apple-Sequoia\tApple-Sequoia\t%s\tplasma-lock.tar.gz\n' "$LOCK_FALLBACK_URL"
+}
+
+install_lock_theme() {
+    local tag="$1" url="$2" asset="$3" transparent="$4"
+    local tmp installer transparent_script current_target current_backup
+    need curl tar
+
+    tmp="$workdir/lock-theme-$RANDOM"
+    mkdir -p -- "$tmp/download" "$tmp/extract"
+    download "$url" "$tmp/download/$asset" "$tag 锁屏"
+    extract_tar "$tmp/download/$asset" "$tmp/extract"
+
+    installer=$(find "$tmp/extract" -maxdepth 4 -type f -name install.sh -print -quit)
+    [[ -n $installer ]] || die "锁屏包中没有 install.sh：$asset"
+
+    ensure_user_lock_backup
+
+    # Keep a timestamped copy even when the current shell is already a Sequoia
+    # one (the upstream installer only backs up non-Sequoia shells). This is
+    # what option 2 -> r restores as "the lock screen you used before".
+    current_target=$(lock_shell_dir)
+    if [[ -e $current_target ]]; then
+        current_backup=$(mktemp -d -- "$current_target.backup-$(date +%Y%m%d-%H%M%S).XXXXXX")
+        if cp -a -- "$current_target"/. "$current_backup"/; then
+            chmod --reference="$current_target" "$current_backup" 2>/dev/null || true
+            info "已保留当前锁屏备份：$current_backup"
+        else
+            rm -rf -- "$current_backup"
+            warn "无法保留当前锁屏备份；继续安装。"
+        fi
+    fi
+
+    if ((transparent)); then
+        need python3
+        transparent_script=$(find "$tmp/extract" -maxdepth 4 -type f -name enable-transparent-avatar.sh -print -quit)
+        if [[ -n $transparent_script ]]; then
+            info "启用透明头像背景..."
+            if ! (cd "$workdir" && bash "$transparent_script"); then
+                warn "透明背景补丁失败，继续安装默认样式。"
+            fi
+        else
+            warn "该锁屏包没有 enable-transparent-avatar.sh，将安装默认白色圆盘样式。"
+        fi
+    fi
+
+    info "安装锁屏主题 $tag ..."
+    if ! (cd "$workdir" && bash "$installer"); then
+        die "锁屏安装脚本失败：$installer"
+    fi
+    local qml
+    qml="$(lock_lockscreen_dir)/LockScreen.qml"
+    if [[ -f $qml ]] && ! grep -q 'AnimatedImage' "$qml"; then
+        warn "该锁屏主题没有使用 AnimatedImage，动态 GIF 头像会显示为静态图。"
+    fi
+
+    info "完成。下次锁屏（Meta+L）时生效。"
+    info "恢复上一次使用的锁屏：重新运行本脚本，选项 2 → r。"
+}
+
+patch_lock_transparency() {
+    local tag="$1" url="$2" asset="$3"
+    local tmp script
+    need curl tar python3
+
+    tmp="$workdir/lock-transparent-$RANDOM"
+    mkdir -p -- "$tmp/download" "$tmp/extract"
+    download "$url" "$tmp/download/$asset" "$tag 锁屏"
+    extract_tar "$tmp/download/$asset" "$tmp/extract"
+
+    script=$(find "$tmp/extract" -maxdepth 4 -type f -name enable-transparent-avatar.sh -print -quit)
+    if [[ -z $script ]]; then
+        warn "主题包中没有 enable-transparent-avatar.sh，跳过。"
+        return 0
+    fi
+    ensure_user_lock_backup
+    info "为已安装的 Sequoia 锁屏应用透明头像补丁..."
+    if ! (cd "$workdir" && bash "$script"); then
+        warn "透明背景补丁失败。"
+    fi
+}
+
+restore_lock_screen() {
+    local target backup
+    local -a backups=() dirs=()
+    target=$(lock_shell_dir)
+
+    shopt -s nullglob
+    backups=("$target".backup-*)
+    shopt -u nullglob
+    for backup in "${backups[@]}"; do
+        [[ -d $backup ]] || continue
+        [[ ${backup##*/} =~ \.backup-[0-9]{8}-[0-9]{6} ]] || continue
+        dirs+=("$backup")
+    done
+    if ((${#dirs[@]} > 0)); then
+        mapfile -t dirs < <(printf '%s\n' "${dirs[@]}" | sort)
+        backup="${dirs[$((${#dirs[@]} - 1))]}"
+    else
+        backup=""
+    fi
+
+    # Prefer the last user-level shell that the installer saved. Only when
+    # there is no such backup do we fall back to removing the override.
+    if [[ -n $backup ]]; then
+        section "恢复上一次使用的锁屏"
+        printf '当前：%s\n' "$(lock_state_desc)"
+        printf '将恢复：%s\n' "$backup"
+        confirm "确认恢复这个锁屏？" || return 0
+        ensure_user_lock_backup
+        rm -rf -- "$target"
+        mv -- "$backup" "$target"
+        info "已恢复上一次使用的锁屏。下次锁屏（Meta+L）时生效。"
+        if ((${#dirs[@]} > 1)); then
+            printf '更早的锁屏备份仍保留：\n' >&2
+            printf '  %s\n' "${dirs[@]:0:$((${#dirs[@]} - 1))}" >&2
+        fi
+        return 0
+    fi
+
+    if [[ ! -e $target ]]; then
+        info "没有找到之前的锁屏备份，当前也没有用户级锁屏覆盖（Plasma 默认）。"
+        return 0
+    fi
+
+    warn "没有找到上一次使用的锁屏备份（上次可能没有用户级锁屏覆盖）。"
+    warn "当前覆盖：$target"
+    if ! confirm "是否改为移除当前覆盖，回到 Plasma 默认锁屏？"; then
+        info "已保留当前锁屏不变。"
+        return 0
+    fi
+    ensure_user_lock_backup
+    rm -rf -- "$target"
+    info "已恢复 Plasma 默认锁屏。下次锁屏时生效。"
+}
+
+lock_menu() {
+    local entries="$workdir/lock-entries.tsv"
+    local -a tags=() displays=() urls=() assets=()
+    local tag display url asset choice idx
+    local fetch_ok=0
+
+    need curl tar python3
+    section "更换 Plasma 锁屏主题"
+    printf '当前：%s\n' "$(lock_state_desc)"
+    printf '主题来源：https://github.com/%s/releases\n\n' "$LOCK_REPO"
+
+    : > "$entries"
+    local json="$workdir/lock-releases.json"
+    if fetch_github "$API/repos/$LOCK_REPO/releases?per_page=100" "$json" \
+        && parse_lock_releases "$json" > "$entries"; then
+        fetch_ok=1
+    else
+        warn "无法获取等离子锁屏 Release 列表（网络或 API 速率限制）。"
+    fi
+
+    if ((fetch_ok)); then
+        while IFS=$'\t' read -r tag display url asset; do
+            [[ -n $tag ]] || continue
+            tags+=("$tag")
+            displays+=("$display")
+            urls+=("$url")
+            assets+=("$asset")
+        done < "$entries"
+    fi
+
+    if ((${#tags[@]} == 0)); then
+        printf '  r) 恢复上一次使用的锁屏\n'
+        printf '  0) 返回\n'
+        printf '请选择 [r/0]: ' >&2
+        read -r choice || return 0
+        case $choice in
+            r|R) restore_lock_screen ;;
+            0) ;;
+            *) warn "无效选择。" ;;
+        esac
+        return 0
+    fi
+
+    for idx in "${!tags[@]}"; do
+        display="${displays[$idx]}"
+        [[ $display == "${tags[$idx]}" ]] || display+=" (${tags[$idx]})"
+        printf '  %2d) %s\n' "$((idx + 1))" "$display"
+    done
+    printf '   r) 恢复上一次使用的锁屏\n'
+    printf '   0) 返回\n'
+
+    while true; do
+        printf '选择主题 [0-%d/r]: ' "${#tags[@]}" >&2
+        read -r choice || return 0
+        case $choice in
+            0) return 0 ;;
+            r|R) restore_lock_screen; return 0 ;;
+        esac
+        if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#tags[@]})); then
+            idx=$((choice - 1))
+            break
+        fi
+        warn "请输入有效编号。"
+    done
+
+    section "${displays[$idx]} 的样式"
+    printf '  1) 默认（头像白色圆盘）\n'
+    printf '  2) 透明头像背景（去除白色圆盘）\n'
+    printf '  0) 返回\n'
+    while true; do
+        printf '选择样式 [0-2]: ' >&2
+        read -r choice || return 0
+        case $choice in
+            0) return 0 ;;
+            1) install_lock_theme "${tags[$idx]}" "${urls[$idx]}" "${assets[$idx]}" 0; return 0 ;;
+            2) install_lock_theme "${tags[$idx]}" "${urls[$idx]}" "${assets[$idx]}" 1; return 0 ;;
+            *) warn "请输入 0-2。" ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------ Avatar bundle
+
+avatar_bundle_dir=""
+
+avatar_asset_url() {
+    local json="$workdir/avatar-release.json"
+    fetch_github "$API/repos/$SDDM_REPO/releases/tags/avatar" "$json" || return 1
+    python3 -I - "$json" <<'PY'
+import json
+import sys
+
+try:
+    release = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception as exc:
+    sys.exit(f"无法解析 GitHub API 返回：{exc}")
+
+for asset in release.get("assets") or []:
+    if asset.get("name") == "avatar-animation-bundle.tar.gz" and asset.get("browser_download_url"):
+        print(asset["browser_download_url"])
+        break
+else:
+    sys.exit("avatar Release 中找不到 avatar-animation-bundle.tar.gz")
+PY
+}
+
+prepare_avatar_bundle() {
+    if [[ -n $avatar_bundle_dir && -d $avatar_bundle_dir ]]; then
+        printf '%s\n' "$avatar_bundle_dir"
+        return 0
+    fi
+
+    local tmp="$workdir/avatar-bundle"
+    local archive="$workdir/avatar-animation-bundle.tar.gz"
+    local url
+    need curl tar
+    mkdir -p -- "$tmp/download" "$tmp/extract"
+
+    if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$AVATAR_ASSET_URL"; then
+        warn "直接下载失败，尝试通过 GitHub API 查找资源..."
+        need python3
+        url=$(avatar_asset_url) || { warn "无法获取 avatar-animation-bundle 下载地址。"; return 1; }
+        if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$url"; then
+            warn "下载 avatar-animation-bundle 失败。"
+            return 1
+        fi
+    fi
+    [[ -s $archive ]] || { warn "avatar-animation-bundle 下载内容为空。"; return 1; }
+
+    extract_tar "$archive" "$tmp/extract"
+    local system_script
+    system_script=$(find "$tmp/extract" -maxdepth 4 -type f -name install-system.sh -print -quit)
+    if [[ -z $system_script ]]; then
+        warn "avatar bundle 中没有 install-system.sh。"
+        return 1
+    fi
+    avatar_bundle_dir=$(dirname -- "$system_script")
+    [[ -x $avatar_bundle_dir/install-user.sh || -f $avatar_bundle_dir/install-user.sh ]] \
+        || warn "avatar bundle 中没有 install-user.sh，动态头像可能不完整。"
+    printf '%s\n' "$avatar_bundle_dir"
+}
+
+current_avatar_path() {
+    command -v gdbus >/dev/null 2>&1 || return 1
+    gdbus call --system \
+        --dest org.freedesktop.Accounts \
+        --object-path "/org/freedesktop/Accounts/User$(id -u)" \
+        --method org.freedesktop.DBus.Properties.Get \
+        org.freedesktop.Accounts.User IconFile 2>/dev/null \
+        | sed -n "s/^(<'\(.*\)'>,)$/\1/p"
+}
+
+save_current_avatar() {
+    local icon suffix base mime
+    icon=$(current_avatar_path) || true
+    if [[ -z ${icon:-} || ! -r $icon ]]; then
+        return 0
+    fi
+
+    # AccountsService stores icons without an extension. Keep an extension
+    # (when we can determine one) so SetIconFile recognises the format.
+    base=${icon##*/}
+    suffix=""
+    if command -v file >/dev/null 2>&1; then
+        mime=$(file -b --mime-type -- "$icon" 2>/dev/null || true)
+        case $mime in
+            image/gif) suffix=".gif" ;;
+            image/png) suffix=".png" ;;
+            image/jpeg) suffix=".jpg" ;;
+            image/webp) suffix=".webp" ;;
+            image/svg+xml) suffix=".svg" ;;
+        esac
+    fi
+    if [[ -z $suffix && $base == *.* ]]; then
+        suffix=".${base##*.}"
+    fi
+
+    if cp -f -- "$icon" "$workdir/avatar-backup$suffix" 2>/dev/null; then
+        saved_avatar="$workdir/avatar-backup$suffix"
+        avatar_restore_needed=1
+        info "已备份当前头像：$icon"
+    else
+        warn "无法备份当前头像；安装后可能需要手动恢复。"
+    fi
+}
+
+restore_current_avatar() {
+    [[ -n $saved_avatar && -f $saved_avatar ]] || { avatar_restore_needed=0; return 0; }
+    command -v gdbus >/dev/null 2>&1 || { avatar_restore_needed=0; return 0; }
+    info "恢复原来的头像..."
+    if gdbus call --system \
+        --dest org.freedesktop.Accounts \
+        --object-path "/org/freedesktop/Accounts/User$(id -u)" \
+        --method org.freedesktop.Accounts.User.SetIconFile \
+        "$saved_avatar" >/dev/null 2>&1
+    then
+        avatar_restore_needed=0
+        info "已恢复原来的头像。"
+    else
+        avatar_restore_needed=0
+        local keep="$HOME/.cache/mksddm"
+        mkdir -p -- "$keep" 2>/dev/null || true
+        if cp -f -- "$saved_avatar" "$keep/" 2>/dev/null; then
+            warn "自动恢复头像失败；原头像已保留在：$keep/${saved_avatar##*/}"
+        else
+            warn "自动恢复头像失败；原头像备份在：$saved_avatar（脚本退出后会删除）"
+        fi
+        warn "可以在「系统设置 → 用户」里重新选择头像。"
+    fi
+}
+
+ensure_sequoia_lock() {
+    if lock_installed; then
+        info "Sequoia 锁屏已安装，Plasma 锁屏可以显示动态头像。"
+        return 0
+    fi
+    warn "当前 Plasma 锁屏是系统默认样式，不支持动态头像。"
+    confirm "现在安装最新的 Sequoia 锁屏（默认白色圆盘样式）？" || {
+        info "已跳过。之后可用选项 2 安装锁屏主题。"
+        return 0
+    }
+    local entry tag display url asset
+    if ! entry=$(latest_lock_entry); then
+        warn "无法获取锁屏 Release 列表，跳过。"
+        return 0
+    fi
+    IFS=$'\t' read -r tag display url asset <<< "$entry"
+    install_lock_theme "$tag" "$url" "$asset" 0
+}
+
+maybe_restart_plasmashell() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    if ! systemctl --user is-active --quiet plasma-plasmashell.service 2>/dev/null; then
+        info "补丁将在下次登录 Plasma 后生效。"
+        return 0
+    fi
+    confirm "现在重启 plasmashell，让 Kickoff/系统设置等处的补丁立即生效？" || {
+        info "稍后注销或重新登录后生效。"
+        return 0
+    }
+    rm -rf -- "$HOME/.cache/plasmashell/qmlcache"
+    if systemctl --user restart plasma-plasmashell.service; then
+        info "plasmashell 已重启。"
+    else
+        warn "重启 plasmashell 失败；请注销后重新登录。"
+    fi
+}
+
+avatar_animation() {
+    section "启用动态 GIF 头像"
+    cat <<'EOF'
+将安装：
+  • 系统级补丁：Kickoff / 系统设置等使用 kirigami Avatar 的应用播放 GIF；
+  • 用户级补丁：头像选择不再裁剪或转码，AccountsService 保留 GIF 原始字节；
+  • 打过补丁的 Apple-Sequoia SDDM 登录主题，并设为当前 SDDM 主题；
+  • 如尚未安装，可顺带安装 Sequoia Plasma 锁屏（系统默认锁屏不支持动图）。
+
+注意：会覆盖包管理的系统 QML 文件（脚本会备份）。Plasma 升级后可能需要重跑。
+EOF
+    confirm "继续？" || return 0
+    need curl tar sudo
+
+    local bundle
+    if ! bundle=$(prepare_avatar_bundle); then
+        die "无法准备 avatar-animation-bundle。"
+    fi
+
+    ensure_baseline
+    if ((backup_sealed)); then
+        backup_reset
+    fi
+    backup_begin "动态 GIF 头像"
+    backup_avatar_system_files
+    backup_avatar_user_files
+    backup_path system "/var/lib/AccountsService/icons/$(id -un)"
+    backup_path user "$(lock_shell_dir)"
+    backup_seal
+
+    save_current_avatar
+
+    info "安装系统级补丁（需要 sudo，脚本会显示版本信息并等待 3 秒）..."
+    if ! sudo bash "$bundle/install-system.sh"; then
+        die "install-system.sh 执行失败。"
+    fi
+    # install-system.sh edits kde_settings.conf directly; make sure the
+    # patched theme also wins when another sddm.conf.d file overrides it.
+    set_sddm_theme "Apple-Sequoia-v1.Plasma6"
+    info "安装用户级补丁（不要 sudo）..."
+    if ! bash "$bundle/install-user.sh"; then
+        die "install-user.sh 执行失败。"
+    fi
+    restore_current_avatar
+    ensure_sequoia_lock
+    maybe_restart_plasmashell
+}
+
+avatar_transparency() {
+    section "去除头像背景（透明 PNG/GIF）"
+    cat <<'EOF'
+将去除头像后面的白色圆盘/底色，让透明 PNG/GIF 透出背景：
+  • Kickoff / 系统设置用户页（kirigami Avatar）
+  • 注销界面 / Plasma 默认锁屏（breeze UserDelegate）
+  • Sequoia 锁屏（enable-transparent-avatar.sh）
+  • Apple-Sequoia SDDM 登录主题
+
+会安装系统级补丁（自动备份），并把打过补丁的 Apple-Sequoia 设为当前
+SDDM 主题；如果当前是其他 SDDM 主题，会被切换。
+EOF
+    confirm "继续？" || return 0
+    need curl tar sudo
+
+    local bundle
+    if ! bundle=$(prepare_avatar_bundle); then
+        die "无法准备 avatar-animation-bundle。"
+    fi
+
+    ensure_baseline
+    if ((backup_sealed)); then
+        backup_reset
+    fi
+    backup_begin "透明头像"
+    backup_avatar_system_files
+    backup_path user "$(lock_shell_dir)"
+    backup_seal
+
+    info "安装透明背景系统补丁（需要 sudo，脚本会显示版本信息并等待 3 秒）..."
+    if ! sudo bash "$bundle/install-system.sh"; then
+        die "install-system.sh 执行失败。"
+    fi
+    set_sddm_theme "Apple-Sequoia-v1.Plasma6"
+
+    local entry tag display url asset
+    if lock_installed; then
+        if entry=$(latest_lock_entry); then
+            IFS=$'\t' read -r tag display url asset <<< "$entry"
+            patch_lock_transparency "$tag" "$url" "$asset"
+        else
+            warn "无法获取锁屏主题包，跳过 Sequoia 锁屏的透明补丁。"
+        fi
+    else
+        warn "尚未安装 Sequoia 锁屏，其透明头像补丁暂不适用。"
+        if confirm "是否安装 Sequoia 锁屏并直接启用透明头像？"; then
+            if entry=$(latest_lock_entry); then
+                IFS=$'\t' read -r tag display url asset <<< "$entry"
+                install_lock_theme "$tag" "$url" "$asset" 1
+            else
+                warn "无法获取锁屏 Release 列表，跳过。"
+            fi
+        fi
+    fi
+
+    maybe_restart_plasmashell
+}
+
+# ------------------------------------------------------------------ CLI
+
+list_sddm_downloads() {
+    local kind suffix json entries
+    need curl python3
+    kind=$(greeter_kind)
+    suffix="-${kind}.tar.gz"
+    json="$workdir/sddm-releases.json"
+    entries="$workdir/sddm-entries.tsv"
+    fetch_github "$API/repos/$SDDM_REPO/releases?per_page=100" "$json" \
+        || die "无法获取 GitHub Release 列表。"
+    parse_sddm_releases "$json" "$suffix" > "$entries" \
+        || die "解析 Release 列表失败。"
+    if [[ ! -s $entries ]]; then
+        printf '没有适用于 %s greeter 的主题。\n' "$kind"
+        return 0
+    fi
+    printf '适用于 %s greeter 的 SDDM 主题：\n' "$kind"
+    cut -f3 "$entries" | sort -f | awk '!seen[$0]++ {printf "  %s\n", $0}'
+}
+
+list_lock_downloads() {
+    local json entries
+    need curl python3
+    json="$workdir/lock-releases.json"
+    entries="$workdir/lock-entries.tsv"
+    fetch_github "$API/repos/$LOCK_REPO/releases?per_page=100" "$json" \
+        || die "无法获取 Plasma 锁屏 Release 列表。"
+    parse_lock_releases "$json" > "$entries" \
+        || die "解析 Release 列表失败。"
+    if [[ ! -s $entries ]]; then
+        printf '没有可用的 Plasma 锁屏主题。\n'
+        return 0
+    fi
+    printf '可用的 Plasma 锁屏主题：\n'
+    awk -F '\t' '{ if ($1 == $2) printf "  %s\n", $1; else printf "  %s (%s)\n", $2, $1 }' "$entries"
+}
+
+usage() {
+    cat <<EOF
+用法：$(basename -- "$0") [选项]
+
+交互式安装器：
+  1) 更换 SDDM 登录主题
+  2) 更换 Plasma 锁屏主题
+  3) 启用动态 GIF 头像（SDDM / 应用左上角 / Plasma 锁屏）
+  4) 去除头像背景（透明 PNG/GIF）
+
+选项：
+  --list-sddm     列出可下载的 SDDM 主题后退出
+  --list-lock     列出可用的 Plasma 锁屏主题后退出
+  -h, --help      显示本帮助
+
+备份：
+  首次修改前建立原始基线（整个 SDDM 主题目录、配置和相关补丁文件），
+  之后每次修改前另建快照。./restore.sh 默认恢复原始基线；
+  --list 查看快照，--latest 恢复最近一次，--backup 目录 指定快照。
+
+环境变量：
+  GITHUB_TOKEN    可选的 GitHub token，用于提高 API 速率限制
+  MKSDDM_GREETER  qt6（默认）或 qt5，强制选择 greeter 版本
+EOF
+}
+
+main_menu() {
+    check_sddm
+    while true; do
+        printf '\n%s┌──────────────────────────────────────────────┐%s\n' "$c_bold" "$c_reset"
+        printf '%s│          mksddm 主题安装器                    │%s\n' "$c_bold" "$c_reset"
+        printf '%s└──────────────────────────────────────────────┘%s\n' "$c_bold" "$c_reset"
+        printf '  1) 更换 SDDM 登录主题\n'
+        printf '  2) 更换 Plasma 锁屏主题\n'
+        printf '  3) 启用动态 GIF 头像（SDDM / 应用左上角 / Plasma 锁屏）\n'
+        printf '  4) 去除头像背景（透明 PNG/GIF）\n'
+        printf '  0) 退出\n'
+        printf '  （首次修改前建立原始基线；恢复：./restore.sh）\n'
+        printf '请选择 [0-4]: ' >&2
+        local choice
+        read -r choice || exit 0
+        case $choice in
+            1|2|3|4) backup_reset ;;
+        esac
+        case $choice in
+            1) sddm_menu ;;
+            2) lock_menu ;;
+            3) avatar_animation ;;
+            4) avatar_transparency ;;
+            0|q|Q) exit 0 ;;
+            *) warn "请输入 0-4。" ; continue ;;
+        esac
+        printf '\n' >&2
+        printf '按回车返回主菜单...' >&2
+        read -r _ || exit 0
+    done
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    case "${1:-}" in
+        "") main_menu ;;
+        --list-sddm) list_sddm_downloads ;;
+        --list-lock) list_lock_downloads ;;
+        -h|--help) usage ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+    esac
+fi
