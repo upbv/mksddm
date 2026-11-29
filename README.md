@@ -180,7 +180,9 @@ selected; the release packages include the button icons. The helper also gives
 each icon's wrapper Item an explicit 22×22 size: the upstream themes leave
 those wrappers at 0×0, which Qt 6 culls from the scene graph, so the user,
 reboot and shutdown icons were invisible. Re-running the helper repairs
-themes installed before this fix.
+themes installed before this fix. On Apple-Sequoia-v1.Plasma6 the
+desktop-session picker is anchored to the top-left, so a normal theme install
+already has the layout the avatar bundle uses.
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git

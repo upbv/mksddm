@@ -18,6 +18,9 @@ Each top-right icon sits in a wrapper Item.  The upstream themes leave those
 wrappers unsized (0x0), which Qt 6 culls from the scene graph, so the icons
 never appear; the patcher gives every wrapper an explicit 22x22 size.
 
+Apple-Sequoia also gets its desktop-session picker moved from the top-right
+to the top-left, matching the layout used by the current avatar bundle.
+
 Usage:
     python3 patch-sddm-controls.py --list
     sudo python3 patch-sddm-controls.py --apply
@@ -258,6 +261,69 @@ def repair_icon_wrappers(text):
     return text
 
 
+def move_session_to_left(text):
+    """Anchor the desktop-session selector to the top-left.
+
+    Apple-Sequoia ships the session picker at the top-right; the latest
+    avatar bundle places it at the top-left (leftMargin 40, indicator 9).
+    This mirrors that layout and is idempotent: a picker that already sits
+    on the left is left untouched.
+    """
+    lines = text.splitlines(keepends=True)
+    session = None
+    for idx, line in enumerate(lines):
+        if re.match(r"^[ \t]*id:[ \t]*session\b", line):
+            session = idx
+            break
+    if session is None:
+        return text
+
+    changed = False
+
+    # The Row that wraps the session ComboBox: anchors.rightMargin: 150.
+    margin = None
+    for idx in range(session, max(session - 40, -1), -1):
+        if re.match(r"^[ \t]*anchors\.rightMargin:[ \t]*150[ \t]*$", lines[idx]):
+            margin = idx
+            break
+    if margin is not None:
+        for idx in range(margin - 1, max(margin - 6, -1), -1):
+            match = re.match(
+                r"^([ \t]*)anchors\.right:[ \t]*parent\.right[ \t]*$", lines[idx]
+            )
+            if match:
+                indent = match.group(1)
+                lines[idx] = f"{indent}anchors.left: parent.left\n"
+                lines[margin] = f"{indent}anchors.leftMargin: 40\n"
+                changed = True
+                break
+
+    # The ComboBox indicator: anchors.rightMargin: 9.
+    for idx in range(session, min(session + 120, len(lines))):
+        if not re.match(r"^[ \t]*indicator:[ \t]*Rectangle[ \t]*\{", lines[idx]):
+            continue
+        margin = None
+        for sub in range(idx, min(idx + 12, len(lines))):
+            if re.match(r"^[ \t]*anchors\.rightMargin:[ \t]*9[ \t]*$", lines[sub]):
+                margin = sub
+                break
+        if margin is not None:
+            for sub in range(margin - 1, max(margin - 6, -1), -1):
+                match = re.match(
+                    r"^([ \t]*)anchors\.right:[ \t]*parent\.right[ \t]*$",
+                    lines[sub],
+                )
+                if match:
+                    indent = match.group(1)
+                    lines[sub] = f"{indent}anchors.left: parent.left\n"
+                    lines[margin] = f"{indent}anchors.leftMargin: 9\n"
+                    changed = True
+                    break
+        break
+
+    return "".join(lines) if changed else text
+
+
 def user_block(theme):
     """Return the user-picker block for one of the three Apple themes."""
     if theme == "Apple-Sequoia-v1.Plasma6":
@@ -396,6 +462,13 @@ def needs_wrapper_fix(theme_dir):
     return repair_icon_wrappers(text) != text
 
 
+def theme_needs_session_move(theme_dir, theme_name):
+    if theme_name != "Apple-Sequoia-v1.Plasma6":
+        return False
+    text = read(os.path.join(theme_dir, "Main.qml"))
+    return move_session_to_left(text) != text
+
+
 def missing_assets(theme_dir):
     images = os.path.join(theme_dir, "images")
     return [name for name in ASSET_NAMES if not os.path.isfile(os.path.join(images, name))]
@@ -428,6 +501,12 @@ def patch_theme(theme_dir, theme_name, assets_dir):
     if repaired != text:
         text = repaired
         changed = True
+
+    if theme_name == "Apple-Sequoia-v1.Plasma6":
+        moved = move_session_to_left(text)
+        if moved != text:
+            text = moved
+            changed = True
 
     images = os.path.join(theme_dir, "images")
     if not os.path.isdir(images):
@@ -498,12 +577,14 @@ def main():
         if not os.path.isfile(os.path.join(theme_dir, "Main.qml")):
             print(f"theme\t{theme}\tmissing")
             continue
+        actions = []
         if not theme_is_patched(theme_dir):
-            status = "add-user-controls"
-        elif needs_wrapper_fix(theme_dir):
-            status = "repair-icon-wrappers"
-        else:
-            status = "already-patched"
+            actions.append("add-user-controls")
+        if needs_wrapper_fix(theme_dir):
+            actions.append("repair-icon-wrappers")
+        if theme_needs_session_move(theme_dir, theme):
+            actions.append("move-session-left")
+        status = "+".join(actions) if actions else "already-patched"
         print(f"theme\t{theme}\t{status}")
         missing = missing_assets(theme_dir)
         print(f"assets\t{theme}\t{','.join(missing) if missing else 'present'}")
