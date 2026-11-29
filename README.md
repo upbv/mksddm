@@ -18,10 +18,6 @@ Each entry links to its release asset. Qt6 versions are provided in the same rel
 <table>
   <tr>
     <td align="center"><img src="./images/Apple-Sequoia-v1.Plasma6.jpg" width="420" alt="Apple-Sequoia-v1.Plasma6"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Apple-Sequoia-v1.Plasma6"><b>Apple-Sequoia-v1.Plasma6</b></a></td>
-    <td align="center"><img src="./images/Apple-Sonoma-v1.png" width="420" alt="Apple-Sonoma-v1"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Apple-Sonoma-v1"><b>Apple-Sonoma-v1</b></a></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="./images/Apple-Sonoma-v2.png" width="420" alt="Apple-Sonoma-v2"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Apple-Sonoma-v2"><b>Apple-Sonoma-v2</b></a></td>
     <td align="center"><img src="./images/Federation.png" width="420" alt="Federation"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Federation"><b>Federation</b></a></td>
   </tr>
   <tr>
@@ -169,16 +165,6 @@ type=image
   </tr>
   <tr>
     <td align="center">Apple-Sequoia-v1.Plasma6</td>
-    <td align="center">zayronxio</td>
-    <td align="center">GPL-3.0</td>
-  </tr>
-  <tr>
-    <td align="center">Apple-Sonoma-v1</td>
-    <td align="center">zayronxio</td>
-    <td align="center">GPL-3.0</td>
-  </tr>
-  <tr>
-    <td align="center">Apple-Sonoma-v2</td>
     <td align="center">zayronxio</td>
     <td align="center">GPL-3.0</td>
   </tr>
