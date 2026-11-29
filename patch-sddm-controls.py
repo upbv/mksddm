@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Move the lock-screen top-right controls to the three Apple SDDM themes.
+"""Move the lock-screen top-right controls to the Apple-Sequoia SDDM theme.
 
 The Plasma Sequoia lock screen gets a compact top-right row with a user
 switcher, reboot and shutdown.  That switcher proved unreliable for users
 without an existing session, so this tool:
   * removes the top-right user/reboot/shutdown row and user popup from the
     Plasma lock screen;
-  * adds a top-right user button + user popup to the Apple SDDM themes:
-    Apple-Sequoia-v1.Plasma6, Apple-Sonoma-v1 and Apple-Sonoma-v2.
+  * adds a top-right user button + user popup to the Apple-Sequoia SDDM
+    theme.
 
 The themes keep their existing reboot/shutdown icons and their bottom-avatar
 user list, so there are two ways to select a user.  Both operations are
@@ -53,11 +53,7 @@ DEFAULT_LOCKSCREEN = os.path.join(
     ".local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreen.qml",
 )
 DEFAULT_THEMES_ROOT = "/usr/share/sddm/themes"
-DEFAULT_THEMES = (
-    "Apple-Sequoia-v1.Plasma6",
-    "Apple-Sonoma-v1",
-    "Apple-Sonoma-v2",
-)
+DEFAULT_THEMES = ("Apple-Sequoia-v1.Plasma6",)
 ASSET_NAMES = ("user.svg", "user-hover.svg", "user-pressed.svg")
 
 TOP_MARKER = "    // -------------------------------------------------------- top-right UI\n"
@@ -325,7 +321,7 @@ def move_session_to_left(text):
 
 
 def user_block(theme):
-    """Return the user-picker block for one of the three Apple themes."""
+    """Return the user-picker block for the Apple-Sequoia theme."""
     if theme == "Apple-Sequoia-v1.Plasma6":
         model = "jUser"
         count = "jUser.count"
@@ -336,36 +332,6 @@ def user_block(theme):
                 "userPopup.close()",
                 "listuser.visible = false",
                 "ava.visible = true",
-                "password.forceActiveFocus()",
-            )
-        )
-    elif theme == "Apple-Sonoma-v1":
-        model = "userModel"
-        count = "userModel.count"
-        current = "index === userModel.lastIndex"
-        click = "\n".join(
-            (
-                "view.visible = false",
-                "selectedModelIndex = index",
-                "user.currentIndex = index",
-                "userModel.lastIndex = index",
-                'ava.source = "/var/lib/AccountsService/icons/" + user.currentText',
-                "userPopup.close()",
-                "password.forceActiveFocus()",
-            )
-        )
-    elif theme == "Apple-Sonoma-v2":
-        model = "userModel"
-        count = "userModel.count"
-        current = "index === userModel.lastIndex"
-        click = "\n".join(
-            (
-                "listuser.visible = false",
-                "ava.visible = true",
-                "user.currentIndex = index",
-                'ava.source = "/var/lib/AccountsService/icons/" + user.currentText',
-                "userModel.lastIndex = index",
-                "userPopup.close()",
                 "password.forceActiveFocus()",
             )
         )
@@ -550,7 +516,7 @@ def main():
     parser.add_argument(
         "--themes",
         default=",".join(DEFAULT_THEMES),
-        help="comma-separated theme directory names (default: the three Apple themes)",
+        help="comma-separated theme directory names (default: Apple-Sequoia)",
     )
     parser.add_argument("--assets-dir", default=None)
     args = parser.parse_args()

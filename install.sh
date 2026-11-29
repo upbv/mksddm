@@ -31,7 +31,7 @@ readonly AVATAR_ASSET_URLS=(
 )
 readonly LOCK_FALLBACK_URL="https://github.com/upbv/plasma-lock/releases/download/Apple-Sequoia/plasma-lock.tar.gz"
 readonly SDDM_THEMES="/usr/share/sddm/themes"
-readonly APPLE_THEMES=(Apple-Sequoia-v1.Plasma6 Apple-Sonoma-v1 Apple-Sonoma-v2)
+readonly APPLE_THEMES=(Apple-Sequoia-v1.Plasma6)
 readonly CONTROL_ASSETS="$script_dir/assets/sddm-controls"
 readonly KIRIGAMI_COMP="/usr/lib/qt6/qml/org/kde/kirigamiaddons/components"
 readonly BREEZE_COMP="/usr/lib/qt6/qml/org/kde/breeze/components"
@@ -704,9 +704,9 @@ is_apple_theme() {
     return 1
 }
 
-# Apply the wrong-password shake effect to the three Apple themes.  It is a
+# Apply the wrong-password shake effect to the Apple-Sequoia theme.  It is a
 # UI-only patch (PAM and the login submission path are untouched), so it is
-# enabled automatically whenever one of these themes is installed or selected.
+# enabled automatically whenever the theme is installed or selected.
 apply_apple_shake() {
     local theme=$1
     is_apple_theme "$theme" || return 0
@@ -719,9 +719,9 @@ apply_apple_shake() {
     fi
 }
 
-# Add the top-right user button to the Apple themes.  The themes already ship
-# reboot/shutdown icons; this makes all three controls available without
-# as part of theme installation/selection, with no separate menu action.
+# Add the top-right user button to the Apple-Sequoia theme.  The theme already
+# ships reboot/shutdown icons; this adds the third control as part of theme
+# installation/selection, with no separate menu action.
 apply_apple_controls() {
     local theme=$1
     is_apple_theme "$theme" || return 0

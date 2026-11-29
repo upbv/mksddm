@@ -32,11 +32,7 @@ import textwrap
 import time
 
 DEFAULT_THEMES_ROOT = "/usr/share/sddm/themes"
-DEFAULT_THEMES = (
-    "Apple-Sequoia-v1.Plasma6",
-    "Apple-Sonoma-v1",
-    "Apple-Sonoma-v2",
-)
+DEFAULT_THEMES = ("Apple-Sequoia-v1.Plasma6",)
 
 MARK_BEGIN = "// mksddm-shake-begin"
 MARK_END = "// mksddm-shake-end"
@@ -64,7 +60,7 @@ AUTH_COMMENT_RE = re.compile(
     r")\s*$"
 )
 
-# errorMsgContainer is not defined anywhere in the Apple themes: touching it
+# errorMsgContainer is not defined anywhere in the Apple-Sequoia theme: touching it
 # raises a ReferenceError and aborts onLoginFailed before the animation runs.
 # authPending from the old gated patch is also removed so it can be rebuilt.
 HANDLER_STALE = re.compile(
@@ -95,8 +91,6 @@ SHAKE_BLOCK = MARK_BEGIN + "\n" + SHAKE_BODY + MARK_END + "\n"
 
 DIALOG_ANCHOR = 'color: "transparent"\n'
 DIALOG_ID = "id: baseOfUserDialog\n"
-GRID_ANCHOR = "Grid {\n"
-GRID_DIALOG_ID = "id: dialog\n"
 TEXTFIELD_ID = "id: password\n"
 
 
@@ -177,11 +171,6 @@ def insert_block(text, start, block):
     if rest.startswith("\n"):
         rest = rest[1:]
     return text[:start] + "\n" + block + "\n" + rest
-
-
-def insert_grid_block(text, start, block):
-    rest = text[start:]
-    return text[:start] + block + "\n" + rest
 
 
 def canonical_succeeded(text):
@@ -395,19 +384,6 @@ def insert_shake(text):
         start = color + len(DIALOG_ANCHOR)
         return insert_block(text, start, textwrap.indent(SHAKE_BLOCK, indent))
 
-    # Apple-Sonoma-v1 keeps the login widgets in a Grid below an invisible
-    # Rectangle.  Shake that Grid, which is the visible login stack.
-    dialog = text.find(GRID_DIALOG_ID)
-    if dialog != -1:
-        field = text.find(TEXTFIELD_ID, dialog)
-        grid = text.find(GRID_ANCHOR, dialog)
-        if field != -1 and grid != -1 and grid < field:
-            indent = line_indent(text, grid) + "    "
-            start = grid + len(GRID_ANCHOR)
-            return insert_grid_block(
-                text, start, textwrap.indent(SHAKE_BLOCK, indent)
-            )
-
     raise RuntimeError("login container not recognised")
 
 
@@ -449,7 +425,7 @@ def patch_theme(theme_dir):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Add verification dim and failed-login shake to Apple SDDM themes."
+        description="Add verification dim and failed-login shake to the Apple-Sequoia SDDM theme."
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="show theme status")

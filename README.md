@@ -26,10 +26,6 @@ Click a name to open its release or download the matching asset.
 <table>
   <tr>
     <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/Apple-Sequoia-v1.Plasma6.jpg" width="420" alt="Apple-Sequoia-v1.Plasma6"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Apple-Sequoia-v1.Plasma6"><b>Apple-Sequoia-v1.Plasma6</b></a></td>
-    <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/Apple-Sonoma-v1.png" width="420" alt="Apple-Sonoma-v1"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Apple-Sonoma-v1"><b>Apple-Sonoma-v1</b></a></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/Apple-Sonoma-v2.png" width="420" alt="Apple-Sonoma-v2"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Apple-Sonoma-v2"><b>Apple-Sonoma-v2</b></a></td>
     <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/Commonality.png" width="420" alt="Commonality"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Commonality"><b>Commonality</b></a></td>
   </tr>
   <tr>
@@ -163,7 +159,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
    Kickoff/System Settings and the Sequoia lock screen;
 4. remove the white avatar background (transparent PNG/GIF avatars).
 
-Installing or selecting one of the three Apple themes also applies login
+Installing or selecting the Apple-Sequoia theme also applies login
 feedback: while the password is being verified the field dims, and a failed
 login shakes the panel and refocuses the field. The dim clears immediately on
 success, on failure, or as soon as the user types — it never blocks a retry.
@@ -250,8 +246,8 @@ python3 patch-sddm-avatars.py --list
 ```
 
 The existing Sequoia login theme is already patched; the batch step covers
-themes such as Apple-Sonoma-v1/v2 and the other `Image`-based themes. Log out
-or reboot to see the SDDM login screen after applying.
+the other installed `Image`-based themes. Log out or reboot to see the SDDM
+login screen after applying.
 
 When a theme is reinstalled, the installer only re-applies the avatar
 bundle's `Main.qml` if the bundle records the same base theme hash. If the
@@ -322,16 +318,6 @@ Point it at a bundled image, or drop your own image into the theme directory and
   </tr>
   <tr>
     <td align="center">Apple-Sequoia-v1.Plasma6</td>
-    <td align="center">zayronxio</td>
-    <td align="center">GPL-3.0</td>
-  </tr>
-  <tr>
-    <td align="center">Apple-Sonoma-v1</td>
-    <td align="center">zayronxio</td>
-    <td align="center">GPL-3.0</td>
-  </tr>
-  <tr>
-    <td align="center">Apple-Sonoma-v2</td>
     <td align="center">zayronxio</td>
     <td align="center">GPL-3.0</td>
   </tr>
