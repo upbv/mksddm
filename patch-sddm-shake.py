@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Add a wrong-password shake effect to the Apple SDDM themes.
+"""Add login feedback (verification dim + failure shake) to Apple SDDM themes.
 
-When the greeter reports a failed login, the login area shakes horizontally
-and the password field regains focus.  This is a UI-only patch: PAM,
-sddm.login() calls and the rest of the login logic are left untouched.
+While PAM verifies a password, the password field dims.  On a failed login
+the login area shakes and the field regains focus.  This is a UI-only patch:
+PAM, sddm.login() calls and the login submission path are untouched.
+
+The dim intentionally does not block submission.  It clears on
+onLoginSucceeded, onLoginFailed, and as soon as the user types again, so a
+slow or missing greeter signal can never swallow a correct password.
 
 The patch converges the file to a known-good state instead of trusting an
-existing marker: the onLoginFailed tail and the shake animation are replaced
-as a whole.  This also repairs files patched by an older/broken version and
-makes repeated runs safe.  Run with --apply as root.
+existing marker: the onLoginFailed tail, the onAccepted handler, the dim
+properties and the shake animation are replaced as a whole.  This also
+repairs files patched by an older/broken version and makes repeated runs
+safe.  Run with --apply as root.
 
 Usage:
     python3 patch-sddm-shake.py --list
@@ -35,13 +40,31 @@ DEFAULT_THEMES = (
 MARK_BEGIN = "// mksddm-shake-begin"
 MARK_END = "// mksddm-shake-end"
 
+AUTH_PROP_RE = re.compile(r"^\s*property bool authPending: false\s*$")
+AUTH_FIELD_RE = re.compile(
+    r"^\s*(?:"
+    r"opacity: authPending \? 0\.45 : 1"
+    r"|Behavior on opacity \{ NumberAnimation \{ duration: 120 \} \}"
+    r"|onTextChanged: authPending = false"
+    r")\s*$"
+)
+AUTH_COMMENT_RE = re.compile(
+    r"^\s*// (?:"
+    r"Immediate feedback while PAM verifies\. pam_unix deliberately"
+    r"|waits ~2 s before reporting a wrong password\."
+    r"|Safety net: if the daemon never answers, don't leave the field locked"
+    r"|in the dimmed \"authenticating\" state\."
+    r")\s*$"
+)
+
 # errorMsgContainer is not defined anywhere in the Apple themes: touching it
 # raises a ReferenceError and aborts onLoginFailed before the animation runs.
-# This is why the generated block must replace those lines, not follow them.
+# authPending from the old gated patch is also removed so it can be rebuilt.
 HANDLER_STALE = re.compile(
     r"^\s*(?:"
     r"password\.focus = false"
     r"|errorMsgContainer\.visible = true"
+    r"|authPending = false"
     r"|loginShake\.restart\(\)"
     r"|password\.forceActiveFocus\(\)"
     r")\s*$"
@@ -123,13 +146,60 @@ def matching_brace(text, open_index):
     raise RuntimeError("unbalanced braces")
 
 
+def matching_paren(text, open_index):
+    depth = 0
+    for index in range(open_index, len(text)):
+        char = text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    raise RuntimeError("unbalanced parentheses")
+
+
 def line_indent(text, index):
     start = text.rfind("\n", 0, index) + 1
     return text[start:index]
 
 
-def canonical_handler(text):
-    """Rewrite the onLoginFailed body to the known-good tail."""
+def insert_block(text, start, block):
+    """Insert a block after ``start``, keeping one blank line on each side."""
+    rest = text[start:]
+    if rest.startswith("\n"):
+        rest = rest[1:]
+    return text[:start] + "\n" + block + "\n" + rest
+
+
+def insert_grid_block(text, start, block):
+    rest = text[start:]
+    return text[:start] + block + "\n" + rest
+
+
+def canonical_succeeded(text):
+    """Ensure onLoginSucceeded clears authPending."""
+    marker = "onLoginSucceeded: {"
+    marker_at = text.find(marker)
+    if marker_at == -1:
+        raise RuntimeError("onLoginSucceeded handler not found")
+    open_brace = text.index("{", marker_at)
+    close_brace = matching_brace(text, open_brace)
+    body = text[open_brace + 1 : close_brace]
+    if "authPending = false" in body:
+        return text
+
+    indent = line_indent(text, marker_at)
+    inner = indent + "    "
+    if body.strip() == "":
+        new_body = f"\n{inner}authPending = false\n{indent}"
+    else:
+        new_body = f"\n{inner}authPending = false\n" + body.lstrip("\n")
+    return text[: open_brace + 1] + new_body + text[close_brace:]
+
+
+def canonical_failed(text):
+    """Rebuild onLoginFailed: reset dim, shake, refocus."""
     marker = "onLoginFailed: {"
     marker_at = text.find(marker)
     if marker_at == -1:
@@ -138,25 +208,128 @@ def canonical_handler(text):
     close_brace = matching_brace(text, open_brace)
     body = text[open_brace + 1 : close_brace]
 
-    lines = body.splitlines(keepends=True)
-    kept = [line for line in lines if not HANDLER_STALE.match(line)]
-    text_at = None
-    for index, line in enumerate(kept):
-        if line.strip() == 'password.text = ""':
-            text_at = index
-            break
-    if text_at is None:
+    kept = [
+        line
+        for line in body.splitlines()
+        if line.strip() and not HANDLER_STALE.match(line)
+    ]
+    text_line = next(
+        (line for line in kept if line.strip() == 'password.text = ""'), None
+    )
+    if text_line is None:
         raise RuntimeError("password.text assignment not found in onLoginFailed")
 
-    indent = kept[text_at][: len(kept[text_at]) - len(kept[text_at].lstrip())]
-    new_lines = kept[: text_at + 1]
-    new_lines.append(f"{indent}loginShake.restart()\n")
-    new_lines.append(f"{indent}password.forceActiveFocus()\n")
-    new_lines.extend(kept[text_at + 1 :])
-    new_body = "".join(new_lines)
+    inner = text_line[: len(text_line) - len(text_line.lstrip())]
+    content = []
+    for line in kept:
+        content.append(line)
+        if line.strip() == 'password.text = ""':
+            content.append(inner + "loginShake.restart()")
+            content.append(inner + "password.forceActiveFocus()")
+    content.insert(0, inner + "authPending = false")
+    new_body = "\n" + "\n".join(content) + "\n" + line_indent(text, marker_at)
     if new_body == body:
         return text
     return text[: open_brace + 1] + new_body + text[close_brace:]
+
+
+def canonical_accepted(text):
+    """Set authPending in onAccepted without blocking resubmission."""
+    password = text.find(TEXTFIELD_ID)
+    if password == -1:
+        raise RuntimeError("password field not found")
+    marker_at = text.find("onAccepted:", password)
+    if marker_at == -1:
+        raise RuntimeError("password onAccepted handler not found")
+
+    call_at = text.find("sddm.login(", marker_at)
+    if call_at == -1:
+        raise RuntimeError("sddm.login() not found in onAccepted")
+    paren = call_at + len("sddm.login(") - 1
+    call_close = matching_paren(text, paren)
+    call = text[call_at : call_close + 1]
+
+    after = marker_at + len("onAccepted:")
+    cursor = after
+    while cursor < len(text) and text[cursor] in " \t\r\n":
+        cursor += 1
+    if cursor < len(text) and text[cursor] == "{":
+        end = matching_brace(text, cursor) + 1
+    else:
+        end = call_close + 1
+
+    indent = line_indent(text, marker_at)
+    inner = indent + "    "
+    replacement = (
+        "onAccepted: {\n"
+        + inner
+        + "authPending = true\n"
+        + inner
+        + call
+        + "\n"
+        + indent
+        + "}"
+    )
+    if text[marker_at:end] == replacement:
+        return text
+    return text[:marker_at] + replacement + text[end:]
+
+
+def remove_auth_timer(text):
+    """Remove the old 10-second safety Timer from the previous patch."""
+    while True:
+        pos = text.find("running: authPending")
+        if pos == -1:
+            return text
+        start = text.rfind("Timer {", 0, pos)
+        if start == -1:
+            raise RuntimeError("auth Timer found without Timer declaration")
+        open_brace = text.index("{", start)
+        close_brace = matching_brace(text, open_brace)
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", close_brace)
+        line_end = len(text) if line_end == -1 else line_end + 1
+        while text[line_end : line_end + 1] == "\n":
+            line_end += 1
+        text = text[:line_start] + text[line_end:]
+
+
+def remove_auth_lines(text):
+    lines = []
+    for line in text.splitlines(keepends=True):
+        if AUTH_PROP_RE.match(line):
+            continue
+        if AUTH_FIELD_RE.match(line):
+            continue
+        if AUTH_COMMENT_RE.match(line):
+            continue
+        lines.append(line)
+    return "".join(lines)
+
+
+def insert_auth_prop(text):
+    anchor = "\n    TextConstants {\n"
+    if anchor not in text:
+        raise RuntimeError("root TextConstants block not found")
+    return text.replace(
+        anchor,
+        "\n    property bool authPending: false\n    TextConstants {\n",
+        1,
+    )
+
+
+def insert_auth_field(text):
+    pos = text.find(TEXTFIELD_ID)
+    if pos == -1:
+        raise RuntimeError("password field not found")
+    insert_at = pos + len(TEXTFIELD_ID)
+    indent = line_indent(text, pos)
+    block = (
+        f"{indent}opacity: authPending ? 0.45 : 1\n"
+        f"{indent}Behavior on opacity {{ NumberAnimation {{ duration: 120 }} }}\n"
+        f"{indent}onTextChanged: authPending = false\n"
+    )
+    return text[:insert_at] + block + text[insert_at:]
 
 
 def remove_marked_block(text):
@@ -170,7 +343,6 @@ def remove_marked_block(text):
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", end)
         line_end = len(text) if line_end == -1 else line_end + 1
-        # Swallow the blank separator line that follows the block.
         if text[line_end : line_end + 1] == "\n":
             line_end += 1
         text = text[:line_start] + text[line_end:]
@@ -203,19 +375,6 @@ def strip_existing_shake(text):
     return text
 
 
-def insert_block(text, start, block):
-    """Insert a block after ``start``, keeping one blank line on each side."""
-    rest = text[start:]
-    if rest.startswith("\n"):
-        rest = rest[1:]
-    return text[:start] + "\n" + block + "\n" + rest
-
-
-def insert_grid_block(text, start, block):
-    rest = text[start:]
-    return text[:start] + block + "\n" + rest
-
-
 def insert_shake(text):
     dialog = text.find(DIALOG_ID)
     if dialog != -1:
@@ -243,10 +402,16 @@ def insert_shake(text):
 
 
 def patch_theme_text(text):
-    """Converge the text to the canonical shake patch; return (text, changed)."""
+    """Converge the text to the canonical feedback patch; return changed."""
     original = text
-    text = canonical_handler(text)
+    text = canonical_succeeded(text)
+    text = canonical_failed(text)
+    text = canonical_accepted(text)
+    text = remove_auth_timer(text)
+    text = remove_auth_lines(text)
     text = strip_existing_shake(text)
+    text = insert_auth_prop(text)
+    text = insert_auth_field(text)
     text = insert_shake(text)
     return text, text != original
 
@@ -274,7 +439,7 @@ def patch_theme(theme_dir):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Add a wrong-password shake effect to Apple SDDM themes."
+        description="Add verification dim and failed-login shake to Apple SDDM themes."
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="show theme status")
