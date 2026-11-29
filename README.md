@@ -146,7 +146,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 
 ### Installer
 
-[`install.sh`](install.sh) is an interactive installer for four tasks:
+[`install.sh`](install.sh) is an interactive installer for five tasks:
 
 1. change the SDDM login theme (download from Releases or activate an
    installed theme);
@@ -157,7 +157,9 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
    exists;
 3. enable animated GIF avatars in SDDM, Kickoff/System Settings and the
    Sequoia lock screen;
-4. remove the white avatar background (transparent PNG/GIF avatars).
+4. remove the white avatar background (transparent PNG/GIF avatars);
+5. batch-enable animated avatars in other installed SDDM themes (standard
+   `Image`-based user avatars only).
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git
@@ -206,6 +208,25 @@ a fresh one; older snapshots remain available with `--backup`.
 Restoring any snapshot replaces each snapshotted directory as a whole and
 removes paths that did not exist when it was taken. Backups are kept until you
 delete them.
+
+#### Batch-patching SDDM theme avatars
+
+Option 5 scans `/usr/share/sddm/themes` and changes the standard user-avatar
+`Image` items to `AnimatedImage` with `playing: visible`. It only patches
+high-confidence avatar images; Canvas-based/custom renderers, theme sprites and
+`~/.face.icon`-only themes are reported and left alone. The installer backs up
+every changed QML file first, so `./restore.sh --latest` undoes the batch and
+the original baseline remains available.
+
+Preview the plan without changing anything:
+
+```bash
+python3 patch-sddm-avatars.py --list
+```
+
+The existing Sequoia login theme is already patched; this option is for themes
+such as Apple-Sonoma-v1/v2 and the other `Image`-based themes. Log out or reboot
+to see the SDDM login screen after applying.
 
 ### Manual install
 

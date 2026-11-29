@@ -20,6 +20,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
 readonly API="https://api.github.com"
 readonly SDDM_REPO="upbv/mksddm"
 readonly LOCK_REPO="upbv/plasma-lock"
@@ -1478,6 +1480,60 @@ EOF
     maybe_restart_plasmashell
 }
 
+sddm_avatar_batch() {
+    section "批量启用 SDDM 主题动态头像"
+    cat <<'EOF'
+扫描 /usr/share/sddm/themes 中已安装的主题，把用户头像的 Image 替换为
+AnimatedImage（只有 AnimatedImage 才会播放 GIF）。
+修改前会备份被改动的 QML 文件；注销/重启后生效。
+Canvas/自定义 Avatar、主题自带 sprites、只使用 ~/.face.icon 的主题会跳过。
+EOF
+    confirm "继续？" || return 0
+    need python3 sudo
+
+    local patcher="$script_dir/patch-sddm-avatars.py"
+    [[ -f $patcher ]] || die "找不到补丁脚本：$patcher"
+
+    local plan status file line ident source reason
+    plan=$(python3 -I "$patcher" --list --root "$SDDM_THEMES" 2>/dev/null) \
+        || die "扫描 SDDM 主题失败。"
+    if [[ -z $plan ]]; then
+        info "没有找到可修改的用户头像。"
+        return 0
+    fi
+
+    printf '%s\n' "$plan" \
+        | sed -n 's/^PATCH\t/  修改  /p; s/^SKIP\t/  跳过  /p' \
+        | head -100
+    local patch_count
+    patch_count=$(printf '%s\n' "$plan" | grep -c '^PATCH' || true)
+    if ((patch_count == 0)); then
+        info "没有可安全批量修改的头像。"
+        return 0
+    fi
+    info "将修改 $patch_count 个头像。"
+    confirm "应用这些修改？" || return 0
+
+    ensure_baseline
+    if ((backup_sealed)); then
+        backup_reset
+    fi
+    backup_begin "SDDM 动态头像批量补丁"
+    while IFS=$'\t' read -r status file line ident source reason; do
+        [[ $status == PATCH ]] || continue
+        backup_path system "$file"
+    done <<< "$plan"
+    backup_seal
+
+    info "应用批量补丁（需要 sudo）..."
+    if ! sudo python3 -I "$patcher" --apply --root "$SDDM_THEMES" >/dev/null; then
+        warn "部分主题修改失败；可用 ./restore.sh --latest 回滚本次批量补丁。"
+        return 1
+    fi
+    info "完成。注销或重启后查看 SDDM 登录界面。"
+    info "回滚本次批量补丁：./restore.sh --latest"
+}
+
 # ------------------------------------------------------------------ CLI
 
 list_sddm_downloads() {
@@ -1525,6 +1581,7 @@ usage() {
   2) 更换 Plasma 锁屏主题
   3) 启用动态 GIF 头像（SDDM / 应用左上角 / Plasma 锁屏）
   4) 去除头像背景（透明 PNG/GIF）
+  5) 批量启用所有 SDDM 主题的动态头像（GIF）
 
 选项：
   --list-sddm     列出可下载的 SDDM 主题后退出
@@ -1552,21 +1609,23 @@ main_menu() {
         printf '  2) 更换 Plasma 锁屏主题\n'
         printf '  3) 启用动态 GIF 头像（SDDM / 应用左上角 / Plasma 锁屏）\n'
         printf '  4) 去除头像背景（透明 PNG/GIF）\n'
+        printf '  5) 批量启用所有 SDDM 主题的动态头像（GIF）\n'
         printf '  0) 退出\n'
         printf '  （首次修改前建立原始基线；恢复：./restore.sh）\n'
-        printf '请选择 [0-4]: ' >&2
+        printf '请选择 [0-5]: ' >&2
         local choice
         read -r choice || exit 0
         case $choice in
-            1|2|3|4) backup_reset ;;
+            1|2|3|4|5) backup_reset ;;
         esac
         case $choice in
             1) sddm_menu ;;
             2) lock_menu ;;
             3) avatar_animation ;;
             4) avatar_transparency ;;
+            5) sddm_avatar_batch ;;
             0|q|Q) exit 0 ;;
-            *) warn "请输入 0-4。" ; continue ;;
+            *) warn "请输入 0-5。" ; continue ;;
         esac
         printf '\n' >&2
         printf '按回车返回主菜单...' >&2
