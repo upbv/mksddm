@@ -163,10 +163,11 @@ Installing or selecting one of the three Apple themes also applies login
 feedback: while the password is being verified the field dims, and a failed
 login shakes the panel and refocuses the field. The dim clears immediately on
 success, on failure, or as soon as the user types — it never blocks a retry.
-It is a UI-only patch; PAM and the login submission path are untouched. The
-helper replaces the affected handlers and animation as a whole, so re-running
-it repairs older or partially applied versions instead of trusting an
-existing marker. Preview the state with
+The password text is horizontally centered, so longer passwords stay centered
+while they fit the field. It is a UI-only patch; PAM and the login submission
+path are untouched. The helper replaces the affected handlers and animation as
+a whole, so re-running it repairs older or partially applied versions instead
+of trusting an existing marker. Preview the state with
 `python3 patch-sddm-shake.py --list`.
 
 The top-right **user** button (next to the theme's existing reboot/shutdown

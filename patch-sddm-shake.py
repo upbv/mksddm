@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Add login feedback (verification dim + failure shake) to Apple SDDM themes.
+"""Add login feedback (centered text, verification dim, failure shake).
 
-While PAM verifies a password, the password field dims.  On a failed login
-the login area shakes and the field regains focus.  This is a UI-only patch:
-PAM, sddm.login() calls and the login submission path are untouched.
+The password text is horizontally centered, the field dims while PAM verifies
+the password, and a failed login shakes the login area and refocuses the field.
+This is a UI-only patch: PAM, sddm.login() calls and the login submission path
+are untouched.
 
 The dim intentionally does not block submission.  It clears on
 onLoginSucceeded, onLoginFailed, and as soon as the user types again, so a
@@ -43,10 +44,16 @@ MARK_END = "// mksddm-shake-end"
 AUTH_PROP_RE = re.compile(r"^\s*property bool authPending: false\s*$")
 AUTH_FIELD_RE = re.compile(
     r"^\s*(?:"
-    r"opacity: authPending \? 0\.45 : 1"
+    r"horizontalAlignment: TextInput\.AlignHCenter"
+    r"|opacity: authPending \? 0\.45 : 1"
     r"|Behavior on opacity \{ NumberAnimation \{ duration: 120 \} \}"
     r"|onTextChanged: authPending = false"
     r")\s*$"
+)
+# Sequoia centres the placeholder with a fixed left padding; with
+# horizontalAlignment this shifts longer passwords to the right.
+LEFT_PADDING_RE = re.compile(
+    r"^\s*leftPadding: \(width - demo\.implicitWidth\)/2\s*$"
 )
 AUTH_COMMENT_RE = re.compile(
     r"^\s*// (?:"
@@ -301,6 +308,8 @@ def remove_auth_lines(text):
             continue
         if AUTH_FIELD_RE.match(line):
             continue
+        if LEFT_PADDING_RE.match(line):
+            continue
         if AUTH_COMMENT_RE.match(line):
             continue
         lines.append(line)
@@ -325,6 +334,7 @@ def insert_auth_field(text):
     insert_at = pos + len(TEXTFIELD_ID)
     indent = line_indent(text, pos)
     block = (
+        f"{indent}horizontalAlignment: TextInput.AlignHCenter\n"
         f"{indent}opacity: authPending ? 0.45 : 1\n"
         f"{indent}Behavior on opacity {{ NumberAnimation {{ duration: 120 }} }}\n"
         f"{indent}onTextChanged: authPending = false\n"
