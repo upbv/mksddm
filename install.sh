@@ -29,6 +29,7 @@ readonly AVATAR_ASSET_URL="https://github.com/upbv/mksddm/releases/download/avat
 readonly LOCK_FALLBACK_URL="https://github.com/upbv/plasma-lock/releases/download/Apple-Sequoia/plasma-lock.tar.gz"
 readonly SDDM_THEMES="/usr/share/sddm/themes"
 readonly APPLE_THEMES=(Apple-Sequoia-v1.Plasma6 Apple-Sonoma-v1 Apple-Sonoma-v2)
+readonly CONTROL_ASSETS="$script_dir/assets/sddm-controls"
 readonly KIRIGAMI_COMP="/usr/lib/qt6/qml/org/kde/kirigamiaddons/components"
 readonly BREEZE_COMP="/usr/lib/qt6/qml/org/kde/breeze/components"
 
@@ -715,6 +716,26 @@ apply_apple_shake() {
     fi
 }
 
+# Add the top-right user button to the Apple themes.  The themes already ship
+# reboot/shutdown icons; this makes all three controls available without
+# requiring the interactive option 5 (which also edits the lock screen).
+apply_apple_controls() {
+    local theme=$1
+    is_apple_theme "$theme" || return 0
+    [[ -f $SDDM_THEMES/$theme/Main.qml ]] || return 0
+    if [[ ! -f $CONTROL_ASSETS/user.svg ]]; then
+        warn "缺少右上角控件图标：$CONTROL_ASSETS"
+        return 1
+    fi
+    need python3 sudo
+    info "为 $theme 应用右上角用户控件..."
+    if ! sudo python3 -I "$script_dir/patch-sddm-controls.py" --apply --theme-only \
+        --themes "$theme" --assets-dir "$CONTROL_ASSETS"; then
+        warn "右上角控件应用失败；主题仍可正常使用。"
+        return 1
+    fi
+}
+
 sddm_choose_installed() {
     local -a ids=() names=() qtvers=()
     local dir id name qtver current choice idx
@@ -775,7 +796,9 @@ sddm_choose_installed() {
         # Do not trust a marker in the file: --check recomputes the canonical
         # patch and only reports success when the file actually matches it.
         if ! python3 -I "$script_dir/patch-sddm-shake.py" \
-            --check --themes "$theme_id" >/dev/null 2>&1; then
+            --check --themes "$theme_id" >/dev/null 2>&1 \
+            || ! grep -q "id: userSwitch" "$SDDM_THEMES/$theme_id/Main.qml" 2>/dev/null \
+            || [[ ! -f $SDDM_THEMES/$theme_id/images/user.svg ]]; then
             ensure_baseline
             if ((backup_sealed)); then
                 backup_reset
@@ -785,6 +808,7 @@ sddm_choose_installed() {
             backup_seal
         fi
     fi
+    apply_apple_controls "$theme_id" || true
     apply_apple_shake "$theme_id" || true
     set_sddm_theme "$theme_id"
 }
@@ -872,6 +896,7 @@ install_sddm_theme() {
         fi
     fi
 
+    apply_apple_controls "$theme_id" || true
     apply_apple_shake "$theme_id" || true
 }
 
@@ -1420,18 +1445,28 @@ maybe_restart_plasmashell() {
 avatar_animation() {
     section "启用动态 GIF 头像"
     cat <<'EOF'
-将安装：
+将一次完成：
   • 系统级补丁：Kickoff / 系统设置等使用 kirigami Avatar 的应用播放 GIF；
   • 用户级补丁：头像选择不再裁剪或转码，AccountsService 保留 GIF 原始字节；
   • 打过补丁的 Apple-Sequoia SDDM 登录主题，并设为当前 SDDM 主题；
+  • 所有已安装的其他 SDDM 主题：把标准头像 Image 换成 AnimatedImage；
   • 如尚未安装，可顺带安装 Sequoia Plasma 锁屏（系统默认锁屏不支持动图）。
 
 注意：会覆盖包管理的系统 QML 文件（脚本会备份）。Plasma 升级后可能需要重跑。
 EOF
     confirm "继续？" || return 0
-    need curl tar sudo
+    need python3 curl tar sudo
 
-    local bundle
+    local bundle patcher="$script_dir/patch-sddm-avatars.py"
+    local batch_plan="" patch_count=0
+    if [[ -f $patcher ]]; then
+        batch_plan=$(python3 -I "$patcher" --list --root "$SDDM_THEMES" 2>/dev/null) \
+            || batch_plan=""
+        patch_count=$(printf '%s\n' "$batch_plan" | grep -c '^PATCH' || true)
+    else
+        warn "找不到批量头像补丁脚本：$patcher"
+    fi
+
     if ! bundle=$(prepare_avatar_bundle); then
         die "无法准备 avatar-animation-bundle。"
     fi
@@ -1445,6 +1480,13 @@ EOF
     backup_avatar_user_files
     backup_path system "/var/lib/AccountsService/icons/$(id -un)"
     backup_path user "$(lock_shell_dir)"
+    if [[ -n $batch_plan ]]; then
+        local status file line ident source reason
+        while IFS=$'\t' read -r status file line ident source reason; do
+            [[ $status == PATCH ]] || continue
+            backup_path system "$file"
+        done <<< "$batch_plan"
+    fi
     backup_seal
 
     save_current_avatar
@@ -1456,12 +1498,23 @@ EOF
     # install-system.sh edits kde_settings.conf directly; make sure the
     # patched theme also wins when another sddm.conf.d file overrides it.
     set_sddm_theme "Apple-Sequoia-v1.Plasma6"
+    apply_apple_controls "Apple-Sequoia-v1.Plasma6" || true
     apply_apple_shake "Apple-Sequoia-v1.Plasma6" || true
     info "安装用户级补丁（不要 sudo）..."
     if ! bash "$bundle/install-user.sh"; then
         die "install-user.sh 执行失败。"
     fi
     restore_current_avatar
+
+    if ((patch_count > 0)); then
+        info "为其他已安装的 SDDM 主题启用动态头像（$patch_count 处）..."
+        if ! sudo python3 -I "$patcher" --apply --root "$SDDM_THEMES" >/dev/null; then
+            warn "部分 SDDM 主题的动态头像修改失败；可用 ./restore.sh --latest 回滚本次修改。"
+        fi
+    else
+        info "没有发现需要批量修改的 SDDM 主题头像。"
+    fi
+
     ensure_sequoia_lock
     maybe_restart_plasmashell
 }
@@ -1500,6 +1553,7 @@ EOF
         die "install-system.sh 执行失败。"
     fi
     set_sddm_theme "Apple-Sequoia-v1.Plasma6"
+    apply_apple_controls "Apple-Sequoia-v1.Plasma6" || true
     apply_apple_shake "Apple-Sequoia-v1.Plasma6" || true
 
     local entry tag display url asset
@@ -1523,60 +1577,6 @@ EOF
     fi
 
     maybe_restart_plasmashell
-}
-
-sddm_avatar_batch() {
-    section "批量启用 SDDM 主题动态头像"
-    cat <<'EOF'
-扫描 /usr/share/sddm/themes 中已安装的主题，把用户头像的 Image 替换为
-AnimatedImage（只有 AnimatedImage 才会播放 GIF）。
-修改前会备份被改动的 QML 文件；注销/重启后生效。
-Canvas/自定义 Avatar、主题自带 sprites、只使用 ~/.face.icon 的主题会跳过。
-EOF
-    confirm "继续？" || return 0
-    need python3 sudo
-
-    local patcher="$script_dir/patch-sddm-avatars.py"
-    [[ -f $patcher ]] || die "找不到补丁脚本：$patcher"
-
-    local plan status file line ident source reason
-    plan=$(python3 -I "$patcher" --list --root "$SDDM_THEMES" 2>/dev/null) \
-        || die "扫描 SDDM 主题失败。"
-    if [[ -z $plan ]]; then
-        info "没有找到可修改的用户头像。"
-        return 0
-    fi
-
-    printf '%s\n' "$plan" \
-        | sed -n 's/^PATCH\t/  修改  /p; s/^SKIP\t/  跳过  /p' \
-        | head -100
-    local patch_count
-    patch_count=$(printf '%s\n' "$plan" | grep -c '^PATCH' || true)
-    if ((patch_count == 0)); then
-        info "没有可安全批量修改的头像。"
-        return 0
-    fi
-    info "将修改 $patch_count 个头像。"
-    confirm "应用这些修改？" || return 0
-
-    ensure_baseline
-    if ((backup_sealed)); then
-        backup_reset
-    fi
-    backup_begin "SDDM 动态头像批量补丁"
-    while IFS=$'\t' read -r status file line ident source reason; do
-        [[ $status == PATCH ]] || continue
-        backup_path system "$file"
-    done <<< "$plan"
-    backup_seal
-
-    info "应用批量补丁（需要 sudo）..."
-    if ! sudo python3 -I "$patcher" --apply --root "$SDDM_THEMES" >/dev/null; then
-        warn "部分主题修改失败；可用 ./restore.sh --latest 回滚本次批量补丁。"
-        return 1
-    fi
-    info "完成。注销或重启后查看 SDDM 登录界面。"
-    info "回滚本次批量补丁：./restore.sh --latest"
 }
 
 move_lock_controls() {
@@ -1665,10 +1665,9 @@ usage() {
 交互式安装器：
   1) 更换 SDDM 登录主题
   2) 更换 Plasma 锁屏主题
-  3) 启用动态 GIF 头像（SDDM / 应用左上角 / Plasma 锁屏）
+  3) 启用动态 GIF 头像（应用 / 所有 SDDM 主题 / Plasma 锁屏）
   4) 去除头像背景（透明 PNG/GIF）
-  5) 批量启用所有 SDDM 主题的动态头像（GIF）
-  6) 锁屏右上角控件移植到 SDDM（用户/重启/关机）
+  5) 锁屏右上角控件移植到 SDDM（用户/重启/关机）
 
 选项：
   --list-sddm     列出可下载的 SDDM 主题后退出
@@ -1694,27 +1693,25 @@ main_menu() {
         printf '%s└──────────────────────────────────────────────┘%s\n' "$c_bold" "$c_reset"
         printf '  1) 更换 SDDM 登录主题\n'
         printf '  2) 更换 Plasma 锁屏主题\n'
-        printf '  3) 启用动态 GIF 头像（SDDM / 应用左上角 / Plasma 锁屏）\n'
+        printf '  3) 启用动态 GIF 头像（应用 / 所有 SDDM 主题 / Plasma 锁屏）\n'
         printf '  4) 去除头像背景（透明 PNG/GIF）\n'
-        printf '  5) 批量启用所有 SDDM 主题的动态头像（GIF）\n'
-        printf '  6) 锁屏右上角控件移植到 SDDM（用户/重启/关机）\n'
+        printf '  5) 锁屏右上角控件移植到 SDDM（用户/重启/关机）\n'
         printf '  0) 退出\n'
         printf '  （首次修改前建立原始基线；恢复：./restore.sh）\n'
-        printf '请选择 [0-6]: ' >&2
+        printf '请选择 [0-5]: ' >&2
         local choice
         read -r choice || exit 0
         case $choice in
-            1|2|3|4|5|6) backup_reset ;;
+            1|2|3|4|5) backup_reset ;;
         esac
         case $choice in
             1) sddm_menu ;;
             2) lock_menu ;;
             3) avatar_animation ;;
             4) avatar_transparency ;;
-            5) sddm_avatar_batch ;;
-            6) move_lock_controls ;;
+            5) move_lock_controls ;;
             0|q|Q) exit 0 ;;
-            *) warn "请输入 0-6。" ; continue ;;
+            *) warn "请输入 0-5。" ; continue ;;
         esac
         printf '\n' >&2
         printf '按回车返回主菜单...' >&2

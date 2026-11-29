@@ -146,7 +146,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 
 ### Installer
 
-[`install.sh`](install.sh) is an interactive installer for six tasks:
+[`install.sh`](install.sh) is an interactive installer for five tasks:
 
 1. change the SDDM login theme (download from Releases or activate an
    installed theme);
@@ -155,12 +155,10 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
    press `r` to restore the lock screen you used before the last install,
    falling back to the stock Plasma lock screen only when no saved override
    exists;
-3. enable animated GIF avatars in SDDM, Kickoff/System Settings and the
-   Sequoia lock screen;
+3. enable animated GIF avatars everywhere: all installed SDDM themes,
+   Kickoff/System Settings and the Sequoia lock screen;
 4. remove the white avatar background (transparent PNG/GIF avatars);
-5. batch-enable animated avatars in other installed SDDM themes (standard
-   `Image`-based user avatars only);
-6. move the lock screen's user/reboot/shutdown controls to the three Apple
+5. move the lock screen's user/reboot/shutdown controls to the three Apple
    SDDM themes (Sequoia, Sonoma v1 and Sonoma v2).
 
 Installing or selecting one of the three Apple themes also applies login
@@ -172,6 +170,10 @@ helper replaces the affected handlers and animation as a whole, so re-running
 it repairs older or partially applied versions instead of trusting an
 existing marker. Preview the state with
 `python3 patch-sddm-shake.py --list`.
+
+The top-right **user** button (next to the theme's existing reboot/shutdown
+icons) is also ensured automatically when one of these themes is installed or
+selected; the release packages include the button icons.
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git
@@ -221,14 +223,16 @@ Restoring any snapshot replaces each snapshotted directory as a whole and
 removes paths that did not exist when it was taken. Backups are kept until you
 delete them.
 
-#### Batch-patching SDDM theme avatars
+#### SDDM theme avatar batch
 
-Option 5 scans `/usr/share/sddm/themes` and changes the standard user-avatar
-`Image` items to `AnimatedImage` with `playing: visible`. It only patches
-high-confidence avatar images; Canvas-based/custom renderers, theme sprites and
-`~/.face.icon`-only themes are reported and left alone. The installer backs up
-every changed QML file first, so `./restore.sh --latest` undoes the batch and
-the original baseline remains available.
+The animated-avatar action (option 3) also scans `/usr/share/sddm/themes` and
+changes the standard user-avatar `Image` items to `AnimatedImage` with
+`playing: visible`, so GIF avatars animate in every installed SDDM theme, not
+just the Apple-Sequoia one. It only patches high-confidence avatar images;
+Canvas-based/custom renderers, theme sprites and `~/.face.icon`-only themes are
+reported and left alone. The installer backs up every changed QML file first,
+so `./restore.sh --latest` undoes the batch and the original baseline remains
+available.
 
 Preview the plan without changing anything:
 
@@ -236,19 +240,23 @@ Preview the plan without changing anything:
 python3 patch-sddm-avatars.py --list
 ```
 
-The existing Sequoia login theme is already patched; this option is for themes
-such as Apple-Sonoma-v1/v2 and the other `Image`-based themes. Log out or reboot
-to see the SDDM login screen after applying.
+The existing Sequoia login theme is already patched; the batch step covers
+themes such as Apple-Sonoma-v1/v2 and the other `Image`-based themes. Log out
+or reboot to see the SDDM login screen after applying.
 
 #### Moving lock-screen controls to SDDM
 
-Option 6 removes the user/reboot/shutdown row from the Plasma Sequoia lock
+Option 5 removes the user/reboot/shutdown row from the Plasma Sequoia lock
 screen and adds a top-right **user** button plus user popup to the three Apple
 SDDM themes: Apple-Sequoia-v1.Plasma6, Apple-Sonoma-v1 and Apple-Sonoma-v2.
 Each theme keeps its existing reboot/shutdown icons and its bottom-avatar user
 list, so there are two ways to select a user on the login screen. The SDDM
 part needs `sudo`; the lock-screen edit is user-level. Both are backed up and
 can be reverted with `./restore.sh --latest`.
+
+The theme-side user button is now also applied automatically when one of the
+three Apple themes is installed or selected. Option 5 additionally handles the
+lock-screen side (removing the old top-right row).
 
 Preview without changing anything:
 

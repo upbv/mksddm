@@ -414,6 +414,11 @@ def main():
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--apply", action="store_true")
     parser.add_argument("--lockscreen", default=DEFAULT_LOCKSCREEN)
+    parser.add_argument(
+        "--theme-only",
+        action="store_true",
+        help="only patch the SDDM themes, leave the lock screen untouched",
+    )
     parser.add_argument("--themes-root", default=DEFAULT_THEMES_ROOT)
     parser.add_argument(
         "--themes",
@@ -430,13 +435,15 @@ def main():
     )
     themes = [name.strip() for name in args.themes.split(",") if name.strip()]
 
-    lock_exists = os.path.isfile(args.lockscreen)
-    if not lock_exists:
-        print(f"lockscreen\t{args.lockscreen}\tmissing")
-    elif lockscreen_needs_removal(args.lockscreen):
-        print(f"lockscreen\t{args.lockscreen}\tremove-controls")
-    else:
-        print(f"lockscreen\t{args.lockscreen}\talready-clean")
+    lock_exists = False
+    if not args.theme_only:
+        lock_exists = os.path.isfile(args.lockscreen)
+        if not lock_exists:
+            print(f"lockscreen\t{args.lockscreen}\tmissing")
+        elif lockscreen_needs_removal(args.lockscreen):
+            print(f"lockscreen\t{args.lockscreen}\tremove-controls")
+        else:
+            print(f"lockscreen\t{args.lockscreen}\talready-clean")
 
     for theme in themes:
         theme_dir = os.path.join(args.themes_root, theme)
@@ -449,11 +456,12 @@ def main():
         print(f"assets\t{theme}\t{','.join(missing) if missing else 'present'}")
 
     if args.apply:
-        if lock_exists:
-            dest = remove_lockscreen(args.lockscreen)
-            print(f"lock-screen controls: {'removed; backup: ' + dest if dest else 'already removed'}")
-        else:
-            print(f"warning: lock screen QML not found: {args.lockscreen}", file=sys.stderr)
+        if not args.theme_only:
+            if lock_exists:
+                dest = remove_lockscreen(args.lockscreen)
+                print(f"lock-screen controls: {'removed; backup: ' + dest if dest else 'already removed'}")
+            else:
+                print(f"warning: lock screen QML not found: {args.lockscreen}", file=sys.stderr)
 
         for theme in themes:
             theme_dir = os.path.join(args.themes_root, theme)
