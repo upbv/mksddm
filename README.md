@@ -146,7 +146,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 
 ### Installer
 
-[`install.sh`](install.sh) is an interactive installer for seven tasks:
+[`install.sh`](install.sh) is an interactive installer for six tasks:
 
 1. change the SDDM login theme (download from Releases or activate an
    installed theme);
@@ -162,6 +162,14 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
    `Image`-based user avatars only);
 6. move the lock screen's user/reboot/shutdown controls to the three Apple
    SDDM themes (Sequoia, Sonoma v1 and Sonoma v2).
+
+Installing or selecting one of the three Apple themes also applies a
+wrong-password shake effect: the login panel shakes and the password field is
+refocused. It is a UI-only patch — PAM and the login submission path are
+untouched. The helper replaces the affected handler and animation as a whole,
+so re-running it repairs older or partially applied versions instead of
+trusting an existing marker. Preview the state with
+`python3 patch-sddm-shake.py --list`.
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git

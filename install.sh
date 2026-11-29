@@ -28,6 +28,7 @@ readonly LOCK_REPO="upbv/plasma-lock"
 readonly AVATAR_ASSET_URL="https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle.tar.gz"
 readonly LOCK_FALLBACK_URL="https://github.com/upbv/plasma-lock/releases/download/Apple-Sequoia/plasma-lock.tar.gz"
 readonly SDDM_THEMES="/usr/share/sddm/themes"
+readonly APPLE_THEMES=(Apple-Sequoia-v1.Plasma6 Apple-Sonoma-v1 Apple-Sonoma-v2)
 readonly KIRIGAMI_COMP="/usr/lib/qt6/qml/org/kde/kirigamiaddons/components"
 readonly BREEZE_COMP="/usr/lib/qt6/qml/org/kde/breeze/components"
 
@@ -691,6 +692,29 @@ set_sddm_theme() {
     info "配置：$conf（下次注销/重启后生效）"
 }
 
+is_apple_theme() {
+    local theme=$1 candidate
+    for candidate in "${APPLE_THEMES[@]}"; do
+        [[ $theme == "$candidate" ]] && return 0
+    done
+    return 1
+}
+
+# Apply the wrong-password shake effect to the three Apple themes.  It is a
+# UI-only patch (PAM and the login submission path are untouched), so it is
+# enabled automatically whenever one of these themes is installed or selected.
+apply_apple_shake() {
+    local theme=$1
+    is_apple_theme "$theme" || return 0
+    [[ -f $SDDM_THEMES/$theme/Main.qml ]] || return 0
+    need python3 sudo
+    info "为 $theme 应用输错密码抖动特效..."
+    if ! sudo python3 -I "$script_dir/patch-sddm-shake.py" --apply --themes "$theme"; then
+        warn "抖动特效应用失败；主题仍可正常使用。"
+        return 1
+    fi
+}
+
 sddm_choose_installed() {
     local -a ids=() names=() qtvers=()
     local dir id name qtver current choice idx
@@ -745,7 +769,24 @@ sddm_choose_installed() {
         warn "该主题是 Qt6 主题，Qt5 greeter 可能无法加载。"
         confirm "仍然选择 ${ids[$idx]}？" || return 0
     fi
-    set_sddm_theme "${ids[$idx]}"
+    local theme_id=${ids[$idx]}
+    if is_apple_theme "$theme_id"; then
+        need python3
+        # Do not trust a marker in the file: --check recomputes the canonical
+        # patch and only reports success when the file actually matches it.
+        if ! python3 -I "$script_dir/patch-sddm-shake.py" \
+            --check --themes "$theme_id" >/dev/null 2>&1; then
+            ensure_baseline
+            if ((backup_sealed)); then
+                backup_reset
+            fi
+            backup_begin "SDDM 主题激活"
+            backup_path system "$SDDM_THEMES/$theme_id/Main.qml"
+            backup_seal
+        fi
+    fi
+    apply_apple_shake "$theme_id" || true
+    set_sddm_theme "$theme_id"
 }
 
 install_sddm_theme() {
@@ -830,6 +871,8 @@ install_sddm_theme() {
             warn "无法获取头像补丁；请稍后运行选项 3 重新应用。"
         fi
     fi
+
+    apply_apple_shake "$theme_id" || true
 }
 
 sddm_choose_download() {
@@ -1413,6 +1456,7 @@ EOF
     # install-system.sh edits kde_settings.conf directly; make sure the
     # patched theme also wins when another sddm.conf.d file overrides it.
     set_sddm_theme "Apple-Sequoia-v1.Plasma6"
+    apply_apple_shake "Apple-Sequoia-v1.Plasma6" || true
     info "安装用户级补丁（不要 sudo）..."
     if ! bash "$bundle/install-user.sh"; then
         die "install-user.sh 执行失败。"
@@ -1456,6 +1500,7 @@ EOF
         die "install-system.sh 执行失败。"
     fi
     set_sddm_theme "Apple-Sequoia-v1.Plasma6"
+    apply_apple_shake "Apple-Sequoia-v1.Plasma6" || true
 
     local entry tag display url asset
     if lock_installed; then
