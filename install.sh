@@ -884,15 +884,19 @@ install_sddm_theme() {
     # Main.qml and drops newer theme fixes.
     if ((reapply_avatar_patch)); then
         info "检测到动态/透明头像补丁，重新应用到 Apple-Sequoia SDDM 主题..."
-        local bundle patched_main
+        local bundle patched_main expected_base current_base
         if bundle=$(prepare_avatar_bundle); then
             patched_main="$bundle/system-files/usr/share/sddm/themes/Apple-Sequoia-v1.Plasma6/Main.qml"
-            if [[ -f $patched_main ]]; then
+            expected_base=$(awk 'NR == 1 { print $1 }' "$bundle/mksddm-theme-base.sha256" 2>/dev/null || true)
+            current_base=$(sha256sum "$installed_main" 2>/dev/null | awk '{print $1}')
+            if [[ ! -f $patched_main ]]; then
+                warn "avatar bundle 中没有打补丁的 Main.qml。"
+            elif [[ -z $expected_base || $expected_base != "$current_base" ]]; then
+                warn "动态头像包与当前主题版本不匹配，保留新主题的 Main.qml；请更新头像包后重新运行。"
+            else
                 sudo cp -a -- "$patched_main" "$installed_main"
                 sudo chown root:root "$installed_main"
                 info "已重新应用 SDDM 动态头像补丁。"
-            else
-                warn "avatar bundle 中没有打补丁的 Main.qml。"
             fi
         else
             warn "无法获取头像补丁；请稍后运行选项 3 重新应用。"

@@ -242,6 +242,11 @@ The existing Sequoia login theme is already patched; the batch step covers
 themes such as Apple-Sonoma-v1/v2 and the other `Image`-based themes. Log out
 or reboot to see the SDDM login screen after applying.
 
+When a theme is reinstalled, the installer only re-applies the avatar
+bundle's `Main.qml` if the bundle records the same base theme hash. If the
+theme has changed since the bundle was built, the new theme is kept and a
+warning is printed instead of restoring older QML.
+
 ### Manual install
 
 Download the theme archive from the [Releases page](https://github.com/upbv/mksddm/releases):
