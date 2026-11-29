@@ -146,7 +146,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 
 ### Installer
 
-[`install.sh`](install.sh) is an interactive installer for five tasks:
+[`install.sh`](install.sh) is an interactive installer for six tasks:
 
 1. change the SDDM login theme (download from Releases or activate an
    installed theme);
@@ -159,7 +159,8 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
    Sequoia lock screen;
 4. remove the white avatar background (transparent PNG/GIF avatars);
 5. batch-enable animated avatars in other installed SDDM themes (standard
-   `Image`-based user avatars only).
+   `Image`-based user avatars only);
+6. move the lock screen's user/reboot/shutdown controls to the SDDM theme.
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git
@@ -227,6 +228,25 @@ python3 patch-sddm-avatars.py --list
 The existing Sequoia login theme is already patched; this option is for themes
 such as Apple-Sonoma-v1/v2 and the other `Image`-based themes. Log out or reboot
 to see the SDDM login screen after applying.
+
+#### Moving lock-screen controls to SDDM
+
+Option 6 removes the user/reboot/shutdown row from the Plasma Sequoia lock
+screen and adds a top-right **user** button plus user popup to the
+Apple-Sequoia SDDM theme. The SDDM theme keeps its existing reboot/shutdown
+icons and its bottom-avatar user list, so there are two ways to select a user
+on the login screen. The SDDM part needs `sudo`; the lock-screen edit is
+user-level. Both are backed up and can be reverted with
+`./restore.sh --latest`.
+
+Preview without changing anything:
+
+```bash
+python3 patch-sddm-controls.py --list
+```
+
+Unlock and lock again to load the edited Plasma lock screen; log out or reboot
+to see the SDDM theme.
 
 ### Manual install
 
