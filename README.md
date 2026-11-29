@@ -160,7 +160,8 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 4. remove the white avatar background (transparent PNG/GIF avatars);
 5. batch-enable animated avatars in other installed SDDM themes (standard
    `Image`-based user avatars only);
-6. move the lock screen's user/reboot/shutdown controls to the SDDM theme.
+6. move the lock screen's user/reboot/shutdown controls to the three Apple
+   SDDM themes (Sequoia, Sonoma v1 and Sonoma v2).
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git
@@ -232,12 +233,12 @@ to see the SDDM login screen after applying.
 #### Moving lock-screen controls to SDDM
 
 Option 6 removes the user/reboot/shutdown row from the Plasma Sequoia lock
-screen and adds a top-right **user** button plus user popup to the
-Apple-Sequoia SDDM theme. The SDDM theme keeps its existing reboot/shutdown
-icons and its bottom-avatar user list, so there are two ways to select a user
-on the login screen. The SDDM part needs `sudo`; the lock-screen edit is
-user-level. Both are backed up and can be reverted with
-`./restore.sh --latest`.
+screen and adds a top-right **user** button plus user popup to the three Apple
+SDDM themes: Apple-Sequoia-v1.Plasma6, Apple-Sonoma-v1 and Apple-Sonoma-v2.
+Each theme keeps its existing reboot/shutdown icons and its bottom-avatar user
+list, so there are two ways to select a user on the login screen. The SDDM
+part needs `sudo`; the lock-screen edit is user-level. Both are backed up and
+can be reverted with `./restore.sh --latest`.
 
 Preview without changing anything:
 

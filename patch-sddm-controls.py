@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Move the lock-screen top-right controls to the SDDM login theme.
+"""Move the lock-screen top-right controls to the three Apple SDDM themes.
 
 The Plasma Sequoia lock screen gets a compact top-right row with a user
 switcher, reboot and shutdown.  That switcher proved unreliable for users
 without an existing session, so this tool:
   * removes the top-right user/reboot/shutdown row and user popup from the
     Plasma lock screen;
-  * adds a top-right user button + user popup to the Apple-Sequoia SDDM theme,
-    keeping its existing reboot/shutdown icons and its bottom avatar user list.
+  * adds a top-right user button + user popup to the Apple SDDM themes:
+    Apple-Sequoia-v1.Plasma6, Apple-Sonoma-v1 and Apple-Sonoma-v2.
 
-Both operations are idempotent.  Run --apply as root for the system theme; the
-lock-screen file keeps its original owner when run as root.
+The themes keep their existing reboot/shutdown icons and their bottom-avatar
+user list, so there are two ways to select a user.  Both operations are
+idempotent.  Run --apply as root for the system themes; the lock-screen file
+keeps its original owner when run as root.
 
 Usage:
     python3 patch-sddm-controls.py --list
@@ -27,7 +29,12 @@ import time
 DEFAULT_LOCKSCREEN = os.path.expanduser(
     "~/.local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreen.qml"
 )
-DEFAULT_THEME = "/usr/share/sddm/themes/Apple-Sequoia-v1.Plasma6"
+DEFAULT_THEMES_ROOT = "/usr/share/sddm/themes"
+DEFAULT_THEMES = (
+    "Apple-Sequoia-v1.Plasma6",
+    "Apple-Sonoma-v1",
+    "Apple-Sonoma-v2",
+)
 ASSET_NAMES = ("user.svg", "user-hover.svg", "user-pressed.svg")
 
 TOP_MARKER = "    // -------------------------------------------------------- top-right UI\n"
@@ -47,7 +54,7 @@ SHUTDOWN_MARKER = (
     "                id: shutdown\n"
 )
 
-USER_BLOCK = r'''    // Top-right user switcher.  The bottom avatar still opens the theme's
+USER_BLOCK_TEMPLATE = r'''    // Top-right user switcher.  The bottom avatar still opens the theme's
     // built-in user list; this is a second, compact entry point.
     Row {
         anchors.top: parent.top
@@ -70,10 +77,6 @@ USER_BLOCK = r'''    // Top-right user switcher.  The bottom avatar still opens 
                     onExited: userSwitch.source = "images/user.svg"
                     onClicked: {
                         userSwitch.source = "images/user-pressed.svg"
-                        if (listuser.visible) {
-                            listuser.visible = false
-                            ava.visible = true
-                        }
                         userPopup.open()
                     }
                 }
@@ -85,7 +88,7 @@ USER_BLOCK = r'''    // Top-right user switcher.  The bottom avatar still opens 
                 x: -width + parent.width
                 y: parent.height + 8
                 width: 260
-                height: Math.min(Math.max(jUser.count, 1) * 52 + 16, 396)
+                height: Math.min(Math.max(@@COUNT@@, 1) * 52 + 16, 396)
                 padding: 8
                 modal: false
                 focus: true
@@ -102,7 +105,7 @@ USER_BLOCK = r'''    // Top-right user switcher.  The bottom avatar still opens 
                     id: userPopupList
                     anchors.fill: parent
                     clip: true
-                    model: jUser
+                    model: @@MODEL@@
                     spacing: 2
                     boundsBehavior: Flickable.StopAtBounds
 
@@ -177,7 +180,7 @@ USER_BLOCK = r'''    // Top-right user switcher.  The bottom avatar still opens 
 
                             Text {
                                 width: parent.width
-                                text: model.name === users.finalLoginUserName ? qsTr("Current user") : qsTr("Switch to")
+                                text: (@@CURRENT@@) ? qsTr("Current user") : qsTr("Switch to")
                                 color: Qt.rgba(1, 1, 1, 0.6)
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
@@ -190,11 +193,7 @@ USER_BLOCK = r'''    // Top-right user switcher.  The bottom avatar still opens 
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                users.lastNameUser = model.name
-                                userPopup.close()
-                                listuser.visible = false
-                                ava.visible = true
-                                password.forceActiveFocus()
+@@CLICK@@
                             }
                         }
                     }
@@ -204,6 +203,63 @@ USER_BLOCK = r'''    // Top-right user switcher.  The bottom avatar still opens 
     }
 
 '''
+
+
+def user_block(theme):
+    """Return the user-picker block for one of the three Apple themes."""
+    if theme == "Apple-Sequoia-v1.Plasma6":
+        model = "jUser"
+        count = "jUser.count"
+        current = "model.name === users.finalLoginUserName"
+        click = "\n".join(
+            (
+                "users.lastNameUser = model.name",
+                "userPopup.close()",
+                "listuser.visible = false",
+                "ava.visible = true",
+                "password.forceActiveFocus()",
+            )
+        )
+    elif theme == "Apple-Sonoma-v1":
+        model = "userModel"
+        count = "userModel.count"
+        current = "index === userModel.lastIndex"
+        click = "\n".join(
+            (
+                "view.visible = false",
+                "selectedModelIndex = index",
+                "user.currentIndex = index",
+                "userModel.lastIndex = index",
+                'ava.source = "/var/lib/AccountsService/icons/" + user.currentText',
+                "userPopup.close()",
+                "password.forceActiveFocus()",
+            )
+        )
+    elif theme == "Apple-Sonoma-v2":
+        model = "userModel"
+        count = "userModel.count"
+        current = "index === userModel.lastIndex"
+        click = "\n".join(
+            (
+                "listuser.visible = false",
+                "ava.visible = true",
+                "user.currentIndex = index",
+                'ava.source = "/var/lib/AccountsService/icons/" + user.currentText',
+                "userModel.lastIndex = index",
+                "userPopup.close()",
+                "password.forceActiveFocus()",
+            )
+        )
+    else:
+        return None
+
+    click = "\n".join(" " * 32 + line if line else "" for line in click.splitlines())
+    return (
+        USER_BLOCK_TEMPLATE.replace("@@COUNT@@", count)
+        .replace("@@MODEL@@", model)
+        .replace("@@CURRENT@@", current)
+        .replace("@@CLICK@@", click)
+    )
 
 
 def read(path):
@@ -282,22 +338,24 @@ def theme_is_patched(theme_dir):
     return "id: userSwitch" in text
 
 
-def assets_missing(theme_dir):
+def missing_assets(theme_dir):
     images = os.path.join(theme_dir, "images")
     return [name for name in ASSET_NAMES if not os.path.isfile(os.path.join(images, name))]
 
 
-def patch_theme(theme_dir, assets_dir):
+def patch_theme(theme_dir, theme_name, assets_dir):
     main = os.path.join(theme_dir, "Main.qml")
     text = read(main)
-    original = text
+    block = user_block(theme_name)
+    if block is None:
+        return None, [], False
     changed = False
     backups = []
 
     if "id: userSwitch" not in text:
         if SHUTDOWN_MARKER not in text:
-            raise RuntimeError("shutdown icon marker not found in Main.qml")
-        text = text.replace(SHUTDOWN_MARKER, USER_BLOCK + SHUTDOWN_MARKER, 1)
+            raise RuntimeError(f"shutdown icon marker not found in {main}")
+        text = text.replace(SHUTDOWN_MARKER, block + SHUTDOWN_MARKER, 1)
         changed = True
 
     if "        anchors.rightMargin: 110\n" in text:
@@ -336,7 +394,12 @@ def main():
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--apply", action="store_true")
     parser.add_argument("--lockscreen", default=DEFAULT_LOCKSCREEN)
-    parser.add_argument("--theme-dir", default=DEFAULT_THEME)
+    parser.add_argument("--themes-root", default=DEFAULT_THEMES_ROOT)
+    parser.add_argument(
+        "--themes",
+        default=",".join(DEFAULT_THEMES),
+        help="comma-separated theme directory names (default: the three Apple themes)",
+    )
     parser.add_argument("--assets-dir", default=None)
     args = parser.parse_args()
     if not args.apply:
@@ -345,34 +408,45 @@ def main():
     assets_dir = args.assets_dir or os.path.join(
         os.path.dirname(args.lockscreen), "assets", "images"
     )
+    themes = [name.strip() for name in args.themes.split(",") if name.strip()]
 
     lock_exists = os.path.isfile(args.lockscreen)
-    theme_exists = os.path.isfile(os.path.join(args.theme_dir, "Main.qml"))
-    print(f"lockscreen\t{args.lockscreen}\t{'remove-controls' if lock_exists and lockscreen_needs_removal(args.lockscreen) else 'already-clean' if lock_exists else 'missing'}")
-    print(f"theme\t{args.theme_dir}\t{'already-patched' if theme_exists and theme_is_patched(args.theme_dir) else 'add-user-controls' if theme_exists else 'missing'}")
-    missing = assets_missing(args.theme_dir) if theme_exists else ASSET_NAMES
-    print(f"assets\t{assets_dir}\t{','.join(missing) if missing else 'present'}")
+    if not lock_exists:
+        print(f"lockscreen\t{args.lockscreen}\tmissing")
+    elif lockscreen_needs_removal(args.lockscreen):
+        print(f"lockscreen\t{args.lockscreen}\tremove-controls")
+    else:
+        print(f"lockscreen\t{args.lockscreen}\talready-clean")
+
+    for theme in themes:
+        theme_dir = os.path.join(args.themes_root, theme)
+        if not os.path.isfile(os.path.join(theme_dir, "Main.qml")):
+            print(f"theme\t{theme}\tmissing")
+            continue
+        status = "already-patched" if theme_is_patched(theme_dir) else "add-user-controls"
+        print(f"theme\t{theme}\t{status}")
+        missing = missing_assets(theme_dir)
+        print(f"assets\t{theme}\t{','.join(missing) if missing else 'present'}")
 
     if args.apply:
         if lock_exists:
             dest = remove_lockscreen(args.lockscreen)
-            if dest:
-                print(f"removed lock-screen controls; backup: {dest}")
-            else:
-                print("lock-screen controls already removed")
+            print(f"lock-screen controls: {'removed; backup: ' + dest if dest else 'already removed'}")
         else:
             print(f"warning: lock screen QML not found: {args.lockscreen}", file=sys.stderr)
 
-        if not theme_exists:
-            print(f"error: theme not found: {args.theme_dir}", file=sys.stderr)
-            return 1
-        backups, copied, changed = patch_theme(args.theme_dir, assets_dir)
-        if changed:
-            print("patched SDDM theme; backup(s): " + ", ".join(backups))
-        else:
-            print("SDDM theme already patched")
-        for path in copied:
-            print(f"installed asset: {path}")
+        for theme in themes:
+            theme_dir = os.path.join(args.themes_root, theme)
+            if not os.path.isfile(os.path.join(theme_dir, "Main.qml")):
+                print(f"warning: theme not found: {theme}", file=sys.stderr)
+                continue
+            backups, copied, changed = patch_theme(theme_dir, theme, assets_dir)
+            if changed:
+                print(f"{theme}: patched; backup(s): " + ", ".join(backups))
+            else:
+                print(f"{theme}: already patched")
+            for path in copied:
+                print(f"{theme}: installed asset: {path}")
 
     return 0
 

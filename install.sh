@@ -1539,18 +1539,17 @@ move_lock_controls() {
     cat <<'EOF'
 将：
   • 移除 Plasma 锁屏右上角的 用户切换/重启/关机 按钮；
-  • 在 SDDM Apple-Sequoia 主题右上角加入 用户/重启/关机；
-    用户按钮弹出用户列表，主题底部头像的用户列表保持不变。
-修改前会备份锁屏 QML 和 SDDM Main.qml；解锁并重新锁屏后加载新锁屏，
+  • 在三个 Apple SDDM 主题（Sequoia / Sonoma v1 / Sonoma v2）右上角
+    加入 用户/重启/关机；用户按钮弹出用户列表，底部头像的用户列表保持不变。
+修改前会备份锁屏 QML 和这三个主题的 Main.qml；解锁并重新锁屏后加载新锁屏，
 注销/重启后查看 SDDM 主题。
 EOF
     confirm "继续？" || return 0
     need python3 sudo
 
     local lock_qml="$HOME/.local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreen.qml"
-    local theme_main="$SDDM_THEMES/Apple-Sequoia-v1.Plasma6/Main.qml"
+    local theme_name theme_main
     [[ -f $lock_qml ]] || die "找不到锁屏 QML：$lock_qml"
-    [[ -f $theme_main ]] || die "找不到 SDDM 主题：$theme_main"
 
     ensure_baseline
     if ((backup_sealed)); then
@@ -1558,11 +1557,15 @@ EOF
     fi
     backup_begin "锁屏/SDDM 右上角控件移植"
     backup_path user "$lock_qml"
-    backup_path system "$theme_main"
+    for theme_name in Apple-Sequoia-v1.Plasma6 Apple-Sonoma-v1 Apple-Sonoma-v2; do
+        theme_main="$SDDM_THEMES/$theme_name/Main.qml"
+        [[ -f $theme_main ]] || continue
+        backup_path system "$theme_main"
+    done
     backup_seal
 
     info "应用修改（需要 sudo）..."
-    if ! sudo python3 -I "$script_dir/patch-sddm-controls.py" --apply >/dev/null; then
+    if ! sudo python3 -I "$script_dir/patch-sddm-controls.py" --apply; then
         warn "修改失败；可用 ./restore.sh --latest 回滚本次修改。"
         return 1
     fi
