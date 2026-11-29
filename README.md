@@ -146,7 +146,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 
 ### Installer
 
-[`install.sh`](install.sh) is an interactive installer for six tasks:
+[`install.sh`](install.sh) is an interactive installer for seven tasks:
 
 1. change the SDDM login theme (download from Releases or activate an
    installed theme);
@@ -161,7 +161,9 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 5. batch-enable animated avatars in other installed SDDM themes (standard
    `Image`-based user avatars only);
 6. move the lock screen's user/reboot/shutdown controls to the three Apple
-   SDDM themes (Sequoia, Sonoma v1 and Sonoma v2).
+   SDDM themes (Sequoia, Sonoma v1 and Sonoma v2);
+7. add immediate feedback to the Apple-Sequoia login screen and disable the
+   global two-second PAM delay on a wrong password.
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git
@@ -248,6 +250,28 @@ python3 patch-sddm-controls.py --list
 
 Unlock and lock again to load the edited Plasma lock screen; log out or reboot
 to see the SDDM theme.
+
+#### Immediate login feedback and PAM delay
+
+Option 7 patches the Apple-Sequoia SDDM theme so the password field dims as
+soon as Enter is pressed, a failed login shakes the login panel and refocuses
+the password field, and Enter submits the login only once. It also adds
+`nodelay` to the `pam_unix` auth line in `/etc/pam.d/system-auth`, which
+removes pam_unix's built-in two-second delay on failed authentication.
+
+> [!WARNING]
+> `nodelay` is a system-wide PAM change: it affects SDDM, `sudo` and every
+> other service that includes `system-auth`. Failed attempts are still counted
+> by `faillock` and the account lockout policy is unchanged. Both the theme's
+> `Main.qml` and `system-auth` are backed up, and `./restore.sh --latest` undoes
+> the change.
+
+```bash
+python3 patch-sddm-login.py --list
+```
+
+The login theme change appears at the next logout or reboot; the PAM delay is
+gone immediately.
 
 ### Manual install
 
