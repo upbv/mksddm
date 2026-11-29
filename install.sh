@@ -1548,6 +1548,7 @@ EOF
     need python3 sudo
 
     local lock_qml="$HOME/.local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreen.qml"
+    local lock_assets="$HOME/.local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/assets/images"
     local theme_name theme_main
     [[ -f $lock_qml ]] || die "找不到锁屏 QML：$lock_qml"
 
@@ -1565,7 +1566,8 @@ EOF
     backup_seal
 
     info "应用修改（需要 sudo）..."
-    if ! sudo python3 -I "$script_dir/patch-sddm-controls.py" --apply; then
+    if ! sudo python3 -I "$script_dir/patch-sddm-controls.py" --apply \
+        --lockscreen "$lock_qml" --assets-dir "$lock_assets"; then
         warn "修改失败；可用 ./restore.sh --latest 回滚本次修改。"
         return 1
     fi

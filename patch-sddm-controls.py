@@ -21,13 +21,28 @@ Usage:
 
 import argparse
 import os
+import pwd
 import shutil
 import sys
 import tempfile
 import time
 
-DEFAULT_LOCKSCREEN = os.path.expanduser(
-    "~/.local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreen.qml"
+
+def user_home():
+    """Return the invoking user's home, even when running through sudo."""
+    if os.geteuid() == 0:
+        sudo_user = os.environ.get("SUDO_USER")
+        if sudo_user:
+            try:
+                return pwd.getpwnam(sudo_user).pw_dir
+            except KeyError:
+                pass
+    return os.path.expanduser("~")
+
+
+DEFAULT_LOCKSCREEN = os.path.join(
+    user_home(),
+    ".local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreen.qml",
 )
 DEFAULT_THEMES_ROOT = "/usr/share/sddm/themes"
 DEFAULT_THEMES = (
@@ -366,19 +381,24 @@ def patch_theme(theme_dir, theme_name, assets_dir):
         )
         changed = True
 
+    images = os.path.join(theme_dir, "images")
+    if not os.path.isdir(images):
+        raise RuntimeError(f"missing theme images directory: {images}")
+    # Validate every source asset before touching Main.qml, so a wrong
+    # --assets-dir cannot leave a theme half-patched.
+    for name in ASSET_NAMES:
+        source = os.path.join(assets_dir, name)
+        if not os.path.isfile(source):
+            raise RuntimeError(f"missing lock-screen asset: {source}")
+
     if changed:
         backups.append(backup(main))
         write_preserving(main, text)
 
-    images = os.path.join(theme_dir, "images")
-    if not os.path.isdir(images):
-        raise RuntimeError(f"missing theme images directory: {images}")
     copied = []
     for name in ASSET_NAMES:
         source = os.path.join(assets_dir, name)
         dest = os.path.join(images, name)
-        if not os.path.isfile(source):
-            raise RuntimeError(f"missing lock-screen asset: {source}")
         if os.path.isfile(dest):
             continue
         shutil.copy2(source, dest)
