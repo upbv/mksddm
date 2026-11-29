@@ -879,6 +879,9 @@ install_sddm_theme() {
 
     # Installing the stock Apple-Sequoia theme replaces the animated-avatar
     # Main.qml. Reapply the patch automatically when it was present before.
+    # The bundle carries a full copy of the theme: keep it in sync with the
+    # theme release, otherwise this reapply restores the bundle's older
+    # Main.qml and drops newer theme fixes.
     if ((reapply_avatar_patch)); then
         info "检测到动态/透明头像补丁，重新应用到 Apple-Sequoia SDDM 主题..."
         local bundle patched_main
