@@ -1575,45 +1575,6 @@ EOF
     info "回滚本次修改：./restore.sh --latest"
 }
 
-login_feedback() {
-    section "登录界面即时反馈（关闭 PAM 延迟）"
-    cat <<'EOF'
-将为 Apple-Sequoia SDDM 主题加入即时反馈：
-  • 按回车后密码框立即变暗，表示正在验证；
-  • 输错时登录面板抖动并自动重新聚焦；
-  • 回车只提交一次登录。
-
-并关闭输错密码后约 2 秒的全局延迟：
-  • 在 /etc/pam.d/system-auth 的 pam_unix auth 行加入 nodelay；
-  • 影响所有 PAM 认证（SDDM、sudo、登录等）；
-  • faillock 失败计数和锁定仍然生效。
-
-修改前会备份主题的 Main.qml 和 system-auth。
-EOF
-    confirm "继续？" || return 0
-    need python3 sudo
-
-    local theme_main="$SDDM_THEMES/Apple-Sequoia-v1.Plasma6/Main.qml"
-    [[ -f $theme_main ]] || die "未安装 Apple-Sequoia-v1.Plasma6 主题。"
-
-    ensure_baseline
-    if ((backup_sealed)); then
-        backup_reset
-    fi
-    backup_begin "登录界面即时反馈"
-    backup_path system "$theme_main"
-    backup_path system /etc/pam.d/system-auth
-    backup_seal
-
-    info "应用主题与 PAM 修改（需要 sudo）..."
-    if ! sudo python3 -I "$script_dir/patch-sddm-login.py" --apply --disable-pam-delay; then
-        warn "修改失败；可用 ./restore.sh --latest 回滚本次修改。"
-        return 1
-    fi
-    info "完成。PAM 延迟立即生效；主题修改在下次注销/重启后生效。"
-    info "回滚本次修改：./restore.sh --latest"
-}
-
 # ------------------------------------------------------------------ CLI
 
 list_sddm_downloads() {
@@ -1663,7 +1624,6 @@ usage() {
   4) 去除头像背景（透明 PNG/GIF）
   5) 批量启用所有 SDDM 主题的动态头像（GIF）
   6) 锁屏右上角控件移植到 SDDM（用户/重启/关机）
-  7) 登录界面即时反馈（关闭 PAM 延迟）
 
 选项：
   --list-sddm     列出可下载的 SDDM 主题后退出
@@ -1693,14 +1653,13 @@ main_menu() {
         printf '  4) 去除头像背景（透明 PNG/GIF）\n'
         printf '  5) 批量启用所有 SDDM 主题的动态头像（GIF）\n'
         printf '  6) 锁屏右上角控件移植到 SDDM（用户/重启/关机）\n'
-        printf '  7) 登录界面即时反馈（关闭 PAM 延迟）\n'
         printf '  0) 退出\n'
         printf '  （首次修改前建立原始基线；恢复：./restore.sh）\n'
-        printf '请选择 [0-7]: ' >&2
+        printf '请选择 [0-6]: ' >&2
         local choice
         read -r choice || exit 0
         case $choice in
-            1|2|3|4|5|6|7) backup_reset ;;
+            1|2|3|4|5|6) backup_reset ;;
         esac
         case $choice in
             1) sddm_menu ;;
@@ -1709,9 +1668,8 @@ main_menu() {
             4) avatar_transparency ;;
             5) sddm_avatar_batch ;;
             6) move_lock_controls ;;
-            7) login_feedback ;;
             0|q|Q) exit 0 ;;
-            *) warn "请输入 0-7。" ; continue ;;
+            *) warn "请输入 0-6。" ; continue ;;
         esac
         printf '\n' >&2
         printf '按回车返回主菜单...' >&2
