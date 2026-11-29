@@ -718,7 +718,7 @@ apply_apple_shake() {
 
 # Add the top-right user button to the Apple themes.  The themes already ship
 # reboot/shutdown icons; this makes all three controls available without
-# requiring the interactive option 5 (which also edits the lock screen).
+# as part of theme installation/selection, with no separate menu action.
 apply_apple_controls() {
     local theme=$1
     is_apple_theme "$theme" || return 0
@@ -1579,47 +1579,6 @@ EOF
     maybe_restart_plasmashell
 }
 
-move_lock_controls() {
-    section "锁屏右上角控件移植到 SDDM"
-    cat <<'EOF'
-将：
-  • 移除 Plasma 锁屏右上角的 用户切换/重启/关机 按钮；
-  • 在三个 Apple SDDM 主题（Sequoia / Sonoma v1 / Sonoma v2）右上角
-    加入 用户/重启/关机；用户按钮弹出用户列表，底部头像的用户列表保持不变。
-修改前会备份锁屏 QML 和这三个主题的 Main.qml；解锁并重新锁屏后加载新锁屏，
-注销/重启后查看 SDDM 主题。
-EOF
-    confirm "继续？" || return 0
-    need python3 sudo
-
-    local lock_qml="$HOME/.local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreen.qml"
-    local lock_assets="$HOME/.local/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/assets/images"
-    local theme_name theme_main
-    [[ -f $lock_qml ]] || die "找不到锁屏 QML：$lock_qml"
-
-    ensure_baseline
-    if ((backup_sealed)); then
-        backup_reset
-    fi
-    backup_begin "锁屏/SDDM 右上角控件移植"
-    backup_path user "$lock_qml"
-    for theme_name in Apple-Sequoia-v1.Plasma6 Apple-Sonoma-v1 Apple-Sonoma-v2; do
-        theme_main="$SDDM_THEMES/$theme_name/Main.qml"
-        [[ -f $theme_main ]] || continue
-        backup_path system "$theme_main"
-    done
-    backup_seal
-
-    info "应用修改（需要 sudo）..."
-    if ! sudo python3 -I "$script_dir/patch-sddm-controls.py" --apply \
-        --lockscreen "$lock_qml" --assets-dir "$lock_assets"; then
-        warn "修改失败；可用 ./restore.sh --latest 回滚本次修改。"
-        return 1
-    fi
-    info "完成。解锁并重新锁屏以加载新锁屏；注销/重启后查看 SDDM 主题。"
-    info "回滚本次修改：./restore.sh --latest"
-}
-
 # ------------------------------------------------------------------ CLI
 
 list_sddm_downloads() {
@@ -1667,7 +1626,6 @@ usage() {
   2) 更换 Plasma 锁屏主题
   3) 启用动态 GIF 头像（应用 / 所有 SDDM 主题 / Plasma 锁屏）
   4) 去除头像背景（透明 PNG/GIF）
-  5) 锁屏右上角控件移植到 SDDM（用户/重启/关机）
 
 选项：
   --list-sddm     列出可下载的 SDDM 主题后退出
@@ -1695,23 +1653,21 @@ main_menu() {
         printf '  2) 更换 Plasma 锁屏主题\n'
         printf '  3) 启用动态 GIF 头像（应用 / 所有 SDDM 主题 / Plasma 锁屏）\n'
         printf '  4) 去除头像背景（透明 PNG/GIF）\n'
-        printf '  5) 锁屏右上角控件移植到 SDDM（用户/重启/关机）\n'
         printf '  0) 退出\n'
         printf '  （首次修改前建立原始基线；恢复：./restore.sh）\n'
-        printf '请选择 [0-5]: ' >&2
+        printf '请选择 [0-4]: ' >&2
         local choice
         read -r choice || exit 0
         case $choice in
-            1|2|3|4|5) backup_reset ;;
+            1|2|3|4) backup_reset ;;
         esac
         case $choice in
             1) sddm_menu ;;
             2) lock_menu ;;
             3) avatar_animation ;;
             4) avatar_transparency ;;
-            5) move_lock_controls ;;
             0|q|Q) exit 0 ;;
-            *) warn "请输入 0-5。" ; continue ;;
+            *) warn "请输入 0-4。" ; continue ;;
         esac
         printf '\n' >&2
         printf '按回车返回主菜单...' >&2

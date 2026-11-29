@@ -146,7 +146,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
 
 ### Installer
 
-[`install.sh`](install.sh) is an interactive installer for five tasks:
+[`install.sh`](install.sh) is an interactive installer for four tasks:
 
 1. change the SDDM login theme (download from Releases or activate an
    installed theme);
@@ -157,9 +157,7 @@ Animated GIF avatars and transparent avatar backgrounds for Plasma 6:
    exists;
 3. enable animated GIF avatars everywhere: all installed SDDM themes,
    Kickoff/System Settings and the Sequoia lock screen;
-4. remove the white avatar background (transparent PNG/GIF avatars);
-5. move the lock screen's user/reboot/shutdown controls to the three Apple
-   SDDM themes (Sequoia, Sonoma v1 and Sonoma v2).
+4. remove the white avatar background (transparent PNG/GIF avatars).
 
 Installing or selecting one of the three Apple themes also applies login
 feedback: while the password is being verified the field dims, and a failed
@@ -243,29 +241,6 @@ python3 patch-sddm-avatars.py --list
 The existing Sequoia login theme is already patched; the batch step covers
 themes such as Apple-Sonoma-v1/v2 and the other `Image`-based themes. Log out
 or reboot to see the SDDM login screen after applying.
-
-#### Moving lock-screen controls to SDDM
-
-Option 5 removes the user/reboot/shutdown row from the Plasma Sequoia lock
-screen and adds a top-right **user** button plus user popup to the three Apple
-SDDM themes: Apple-Sequoia-v1.Plasma6, Apple-Sonoma-v1 and Apple-Sonoma-v2.
-Each theme keeps its existing reboot/shutdown icons and its bottom-avatar user
-list, so there are two ways to select a user on the login screen. The SDDM
-part needs `sudo`; the lock-screen edit is user-level. Both are backed up and
-can be reverted with `./restore.sh --latest`.
-
-The theme-side user button is now also applied automatically when one of the
-three Apple themes is installed or selected. Option 5 additionally handles the
-lock-screen side (removing the old top-right row).
-
-Preview without changing anything:
-
-```bash
-python3 patch-sddm-controls.py --list
-```
-
-Unlock and lock again to load the edited Plasma lock screen; log out or reboot
-to see the SDDM theme.
 
 ### Manual install
 
