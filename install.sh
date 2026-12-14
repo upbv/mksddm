@@ -628,16 +628,22 @@ greeter_kind() {
     fi
 }
 
-# SDDM reads configuration from least to most influence (sddm.conf(5)):
-#   /usr/lib/sddm/sddm.conf.d/*.conf  (alphabetical)
-#   /etc/sddm.conf.d/*.conf           (alphabetical)
+# SDDM reads configuration from least to most influence:
+#   /usr/lib/sddm/sddm.conf.d/  (all files, alphabetical)
+#   /etc/sddm.conf.d/           (all files, alphabetical)
 #   /etc/sddm.conf
+# SDDM 0.21 loads EVERY non-hidden file in the *.conf.d directories, not
+# only *.conf, so any backup dropped there (e.g. kde_settings.conf.bak-*)
+# still participates in the merge and can override [Theme] Current.
 # The Plasma "Login Screen (SDDM)" KCM writes
-# /etc/sddm.conf.d/kde_settings.conf, so the script edits that same file.
+# /etc/sddm.conf.d/kde_settings.conf, so the script edits that same file
+# and keeps its backups in backup/, a subdirectory SDDM ignores.
 # Never create a theme.conf/zz-*.conf here: those sort after
 # kde_settings.conf and would keep overriding any later KCM selection.
 readonly SDDM_KCM_CONF="/etc/sddm.conf.d/kde_settings.conf"
 
+# Mirror SDDM's ConfigReader: every non-hidden regular file in each config
+# directory participates (not just *.conf), in name order.
 sddm_config_files() {
     local -a files=()
     local dir file
@@ -645,7 +651,7 @@ sddm_config_files() {
         [[ -d $dir ]] || continue
         while IFS= read -r file; do
             files+=("$file")
-        done < <(find "$dir" -maxdepth 1 -type f -name '*.conf' 2>/dev/null | LC_ALL=C sort)
+        done < <(find "$dir" -maxdepth 1 -type f ! -name '.*' 2>/dev/null | LC_ALL=C sort)
     done
     [[ -f /etc/sddm.conf ]] && files+=(/etc/sddm.conf)
     printf '%s\n' "${files[@]-}"
@@ -688,15 +694,23 @@ sddm_remove_legacy_theme_overrides() {
 
 set_sddm_theme() {
     local theme="$1"
-    local conf stamp
+    local conf stamp stray
     [[ $theme =~ ^[A-Za-z0-9._+-]+$ ]] || die "非法的主题名：$theme"
     ensure_sddm_config_backup
     require_sudo
     conf=$SDDM_KCM_CONF
     stamp=$(date +%Y%m%d-%H%M%S)
-    sudo mkdir -p /etc/sddm.conf.d
+    sudo mkdir -p /etc/sddm.conf.d/backup
+    # Older mksddm versions left kde_settings.conf.bak-* right next to the
+    # config.  SDDM merges every file in this directory, so those backups
+    # still carry an old Current= and override later selections.  Move them
+    # into backup/, which SDDM never reads.
+    for stray in /etc/sddm.conf.d/*.bak-*; do
+        [[ -f $stray ]] || continue
+        sudo mv -f -- "$stray" "/etc/sddm.conf.d/backup/$(basename -- "$stray")"
+    done
     if [[ -f $conf ]]; then
-        sudo cp -a -- "$conf" "$conf.bak-$stamp"
+        sudo cp -a -- "$conf" "/etc/sddm.conf.d/backup/$(basename -- "$conf").bak-$stamp"
         if grep -qE '^[[:space:]]*Current=' "$conf"; then
             sudo sed -i -E "s|^[[:space:]]*Current=.*|Current=${theme}|" "$conf"
         elif grep -qE '^[[:space:]]*\[Theme\]' "$conf"; then
@@ -713,6 +727,7 @@ set_sddm_theme() {
     fi
     info "SDDM 当前主题已设为：$theme"
     info "配置：$conf（下次注销/重启后生效）"
+    info "提示：预览新主题请先注销再登录；已有 Plasma 会话时用「切换用户」再登录同一个 Plasma 会黑屏（切到 niri/i3 不受影响）。"
 }
 
 is_apple_theme() {
