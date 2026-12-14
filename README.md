@@ -178,7 +178,10 @@ those wrappers at 0×0, which Qt 6 culls from the scene graph, so the user,
 reboot and shutdown icons were invisible. Re-running the helper repairs
 themes installed before this fix. On Apple-Sequoia-v1.Plasma6 the
 desktop-session picker is anchored to the top-left, so a normal theme install
-already has the layout the avatar bundle uses.
+already has the layout the avatar bundle uses. The helper also removes
+leftover references to a `user` ComboBox and a delegate-scoped `menuitems` id
+from the refreshed theme; without that repair, clicking a session in the
+picker throws and the selection never applies.
 
 ```bash
 git clone --depth 1 https://github.com/upbv/mksddm.git
@@ -273,14 +276,20 @@ To browse this index without downloading the full history:
 git clone --depth 1 https://github.com/upbv/mksddm.git
 ```
 
-Then pick the theme in **System Settings → Login Screen (SDDM)**, or write it manually:
+Then pick the theme in **System Settings → Login Screen (SDDM)**, which keeps
+the choice in `/etc/sddm.conf.d/kde_settings.conf`. From a terminal, write the
+same file so the login-screen settings page and the manual choice stay in sync:
 
 ```bash
 sudo mkdir -p /etc/sddm.conf.d
-printf '[Theme]\nCurrent=<theme-name>\n' | sudo tee /etc/sddm.conf.d/theme.conf
+sudo kwriteconfig6 --file /etc/sddm.conf.d/kde_settings.conf \
+    --group Theme --key Current <theme-name>
 ```
 
-`<theme-name>` must match `Theme-Id` in the theme's `metadata.desktop`.
+`<theme-name>` must match `Theme-Id` in the theme's `metadata.desktop`. Do not
+use a separate `theme.conf`: `*.conf` files in `/etc/sddm.conf.d` are read in
+alphabetical order and the last one wins, so `theme.conf` would silently
+override every later selection made in System Settings.
 
 ### Dependencies (Qt6)
 

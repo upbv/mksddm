@@ -20,6 +20,9 @@ never appear; the patcher gives every wrapper an explicit 22x22 size.
 
 Apple-Sequoia also gets its desktop-session picker moved from the top-right
 to the top-left, matching the layout used by the current avatar bundle.
+The refreshed upstream Main.qml referenced a `user` ComboBox that this theme
+does not define and a delegate-scoped `menuitems` id from the session popup;
+both are removed because they made the session picker unclickable.
 
 Usage:
     python3 patch-sddm-controls.py --list
@@ -320,6 +323,36 @@ def move_session_to_left(text):
     return "".join(lines) if changed else text
 
 
+def repair_sequoia_session_picker(text):
+    """Drop references the Sequoia release does not define.
+
+    The refreshed upstream Main.qml carries leftovers from a variant that
+    had a `user` ComboBox: two root properties and the first statement of
+    the session delegate's click handler reference `user`, which does not
+    exist in this theme.  Clicking a session therefore raises a
+    ReferenceError before `session.currentIndex` is updated and the picker
+    looks dead.  The popup also sizes itself with `menuitems.count`;
+    `menuitems` is scoped to the delegate, so that binding fails too (the
+    popup already has an implicit height).  Removing these makes the
+    session picker usable again.
+    """
+    patterns = (
+        re.compile(r"^[ \t]*property[ \t]+int[ \t]+lastIndexUser:[ \t]*user\.currentIndex[ \t]*$"),
+        re.compile(r"^[ \t]*property[ \t]+string[ \t]+lastNameUser:[ \t]*user\.currentText[ \t]*$"),
+        re.compile(
+            r'^[ \t]*ava\.source = "/var/lib/AccountsService/icons/" \+ user\.currentText[ \t]*$'
+        ),
+        re.compile(r"^[ \t]*height:[ \t]*parent\.height[ \t]*\*[ \t]*menuitems\.count[ \t]*$"),
+    )
+    kept = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if any(pattern.match(stripped) for pattern in patterns):
+            continue
+        kept.append(line)
+    return "".join(kept)
+
+
 def user_block(theme):
     """Return the user-picker block for the Apple-Sequoia theme."""
     if theme == "Apple-Sequoia-v1.Plasma6":
@@ -435,6 +468,13 @@ def theme_needs_session_move(theme_dir, theme_name):
     return move_session_to_left(text) != text
 
 
+def theme_needs_session_repair(theme_dir, theme_name):
+    if theme_name != "Apple-Sequoia-v1.Plasma6":
+        return False
+    text = read(os.path.join(theme_dir, "Main.qml"))
+    return repair_sequoia_session_picker(text) != text
+
+
 def missing_assets(theme_dir):
     images = os.path.join(theme_dir, "images")
     return [name for name in ASSET_NAMES if not os.path.isfile(os.path.join(images, name))]
@@ -469,6 +509,10 @@ def patch_theme(theme_dir, theme_name, assets_dir):
         changed = True
 
     if theme_name == "Apple-Sequoia-v1.Plasma6":
+        repaired_picker = repair_sequoia_session_picker(text)
+        if repaired_picker != text:
+            text = repaired_picker
+            changed = True
         moved = move_session_to_left(text)
         if moved != text:
             text = moved
@@ -548,6 +592,8 @@ def main():
             actions.append("add-user-controls")
         if needs_wrapper_fix(theme_dir):
             actions.append("repair-icon-wrappers")
+        if theme_needs_session_repair(theme_dir, theme):
+            actions.append("repair-session-picker")
         if theme_needs_session_move(theme_dir, theme):
             actions.append("move-session-left")
         status = "+".join(actions) if actions else "already-patched"

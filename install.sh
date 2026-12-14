@@ -26,6 +26,7 @@ readonly API="https://api.github.com"
 readonly SDDM_REPO="upbv/mksddm"
 readonly LOCK_REPO="upbv/plasma-lock"
 readonly AVATAR_ASSET_URLS=(
+    "https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle3.tar.gz"
     "https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle2.tar.gz"
     "https://github.com/upbv/mksddm/releases/download/avatar/avatar-animation-bundle.tar.gz"
 )
@@ -627,13 +628,26 @@ greeter_kind() {
     fi
 }
 
+# SDDM reads configuration from least to most influence (sddm.conf(5)):
+#   /usr/lib/sddm/sddm.conf.d/*.conf  (alphabetical)
+#   /etc/sddm.conf.d/*.conf           (alphabetical)
+#   /etc/sddm.conf
+# The Plasma "Login Screen (SDDM)" KCM writes
+# /etc/sddm.conf.d/kde_settings.conf, so the script edits that same file.
+# Never create a theme.conf/zz-*.conf here: those sort after
+# kde_settings.conf and would keep overriding any later KCM selection.
+readonly SDDM_KCM_CONF="/etc/sddm.conf.d/kde_settings.conf"
+
 sddm_config_files() {
     local -a files=()
-    local file
+    local dir file
+    for dir in /usr/lib/sddm/sddm.conf.d /etc/sddm.conf.d; do
+        [[ -d $dir ]] || continue
+        while IFS= read -r file; do
+            files+=("$file")
+        done < <(find "$dir" -maxdepth 1 -type f -name '*.conf' 2>/dev/null | LC_ALL=C sort)
+    done
     [[ -f /etc/sddm.conf ]] && files+=(/etc/sddm.conf)
-    while IFS= read -r file; do
-        files+=("$file")
-    done < <(find /etc/sddm.conf.d -maxdepth 1 -type f -name '*.conf' 2>/dev/null | sort)
     printf '%s\n' "${files[@]-}"
 }
 
@@ -649,26 +663,27 @@ sddm_current_theme() {
     printf '%s' "$current"
 }
 
-# The last file (in SDDM's sorted read order) that sets Current= wins.
-# Edit that file, or the last [Theme] section, or create kde_settings.conf.
-sddm_theme_config_file() {
-    local file last_current="" last_theme=""
-    while IFS= read -r file; do
-        [[ -n $file && -r $file ]] || continue
-        if grep -qE '^[[:space:]]*\[Theme\]' "$file"; then
-            last_theme=$file
+# Older versions of this project created theme.conf (and the avatar bundle
+# created zz-avatar-animation.conf) inside /etc/sddm.conf.d.  Both sort after
+# kde_settings.conf, and SDDM lets the last file win, so they silently
+# override every later selection made in System Settings.  Drop their
+# Current= line (backing the file up) and remove the file when it held
+# nothing else.
+sddm_remove_legacy_theme_overrides() {
+    local file stamp base
+    stamp=$(date +%Y%m%d-%H%M%S)
+    for file in /etc/sddm.conf.d/theme.conf /etc/sddm.conf.d/zz-avatar-animation.conf; do
+        [[ -f $file ]] || continue
+        grep -qE '^[[:space:]]*Current=' "$file" || continue
+        base=$(basename -- "$file")
+        sudo mkdir -p /etc/sddm.conf.d/backup
+        sudo cp -a -- "$file" "/etc/sddm.conf.d/backup/$base.bak-$stamp"
+        sudo sed -i -E '/^[[:space:]]*Current=/d' "$file"
+        if ! grep -qvE '^[[:space:]]*(#.*)?$|^[[:space:]]*\[Theme\][[:space:]]*$' "$file"; then
+            sudo rm -f -- "$file"
         fi
-        if grep -qE '^[[:space:]]*Current=' "$file"; then
-            last_current=$file
-        fi
-    done < <(sddm_config_files)
-    if [[ -n $last_current ]]; then
-        printf '%s' "$last_current"
-    elif [[ -n $last_theme ]]; then
-        printf '%s' "$last_theme"
-    else
-        printf '/etc/sddm.conf.d/kde_settings.conf'
-    fi
+        info "已移除旧版主题覆盖：$file（备份在 /etc/sddm.conf.d/backup/）"
+    done
 }
 
 set_sddm_theme() {
@@ -677,7 +692,7 @@ set_sddm_theme() {
     [[ $theme =~ ^[A-Za-z0-9._+-]+$ ]] || die "非法的主题名：$theme"
     ensure_sddm_config_backup
     require_sudo
-    conf=$(sddm_theme_config_file)
+    conf=$SDDM_KCM_CONF
     stamp=$(date +%Y%m%d-%H%M%S)
     sudo mkdir -p /etc/sddm.conf.d
     if [[ -f $conf ]]; then
@@ -691,6 +706,10 @@ set_sddm_theme() {
         fi
     else
         printf '[Theme]\nCurrent=%s\n' "$theme" | sudo tee "$conf" >/dev/null
+    fi
+    sddm_remove_legacy_theme_overrides
+    if [[ -f /etc/sddm.conf ]] && grep -qE '^[[:space:]]*Current=' /etc/sddm.conf; then
+        warn "/etc/sddm.conf 也设置了 Current=；SDDM 会优先读取它。删除该行后，系统设置里的主题选择才会生效。"
     fi
     info "SDDM 当前主题已设为：$theme"
     info "配置：$conf（下次注销/重启后生效）"
@@ -1524,8 +1543,9 @@ EOF
     if ! sudo bash "$bundle/install-system.sh"; then
         die "install-system.sh 执行失败。"
     fi
-    # install-system.sh edits kde_settings.conf directly; make sure the
-    # patched theme also wins when another sddm.conf.d file overrides it.
+    # install-system.sh edits kde_settings.conf directly.  Write the same
+    # file and remove the zz-avatar-animation.conf fallback it may have
+    # created, so later selections in System Settings are not overridden.
     set_sddm_theme "Apple-Sequoia-v1.Plasma6"
     apply_apple_controls "Apple-Sequoia-v1.Plasma6" || true
     apply_apple_shake "Apple-Sequoia-v1.Plasma6" || true
