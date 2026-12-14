@@ -291,7 +291,14 @@ use a separate `theme.conf`: `*.conf` files in `/etc/sddm.conf.d` are read in
 alphabetical order and the last one wins, so `theme.conf` would silently
 override every later selection made in System Settings.
 
-### Dependencies (Qt6)
+### Dependencies
+
+`install.sh` reads the selected theme's `QtVersion` and scans its QML imports.
+On Arch it offers to install the missing packages before activating a theme, so
+a theme that lacks its Qt5/Qt6 modules no longer falls back to SDDM's embedded
+error screen.
+
+**Qt6 themes** (`QtVersion=6`):
 
 | Package | Needed for |
 | ------- | ---------- |
@@ -302,6 +309,20 @@ override every later selection made in System Settings.
 | `plasma-workspace` or `qqc2-breeze-style` | Breeze components (Sequoia and Breeze-derived themes) |
 | `kirigami` | `Kirigami.Units` / `Kirigami.Icon` |
 | `qt6-virtualkeyboard` *(optional)* | on-screen keyboard |
+
+**Qt5 themes** (no `QtVersion` key, e.g. `arona-sddm-login`):
+
+| Package | Needed for |
+| ------- | ---------- |
+| `qt5-declarative` | Qt Quick / QML runtime and the Qt5 greeter binary |
+| `qt5-quickcontrols2` | `QtQuick.Controls` 2.x / `QtQuick.Templates` |
+| `qt5-graphicaleffects` | `QtGraphicalEffects` (Sugar Candy-derived themes) |
+| `qt5-svg` | SVG images used by theme assets |
+| `qt5-virtualkeyboard` *(optional)* | on-screen keyboard |
+
+SDDM 0.21 keeps both greeter builds: themes without `QtVersion=6` run under
+the Qt5 greeter, themes with it under `sddm-greeter-qt6`. A Qt5 theme only
+works while the Qt5 greeter is installed (`sddm` + `qt5-declarative` on Arch).
 
 Package names are for Arch Linux; adjust them for your distribution.
 

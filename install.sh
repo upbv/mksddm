@@ -773,12 +773,348 @@ apply_apple_controls() {
     fi
 }
 
+# ------------------------------------------------------------------ SDDM deps
+
+# SDDM 0.21 chooses the greeter per theme: a theme whose metadata.desktop has
+# QtVersion=6 runs under sddm-greeter-qt6, everything else runs under the Qt5
+# greeter.  Checking which binaries exist is not enough — the matching Qt
+# runtime and QML modules must be present too, otherwise the greeter logs
+# "Fallback to embedded theme" and shows its built-in error screen instead of
+# the selected theme.
+theme_qt_series() {
+    local theme_dir=$1 qtver
+    qtver=$(sed -n 's/^[[:space:]]*QtVersion=//p' \
+        "$theme_dir/metadata.desktop" 2>/dev/null | head -n1)
+    [[ $qtver == 6 ]] && printf '6' || printf '5'
+}
+
+theme_main_script() {
+    local theme_dir=$1 main
+    main=$(sed -n 's/^[[:space:]]*MainScript=//p' \
+        "$theme_dir/metadata.desktop" 2>/dev/null | head -n1)
+    [[ -n $main ]] || main='Main.qml'
+    printf '%s' "$main"
+}
+
+# Print the greeter executable for the requested Qt series, but only when its
+# Qt Quick runtime is actually linked.  On some distributions
+# /usr/bin/sddm-greeter points at the Qt6 build.
+greeter_for_series() {
+    local series=$1 candidate links
+    local -a candidates=()
+    case $series in
+        6)
+            candidates=(
+                /usr/bin/sddm-greeter-qt6
+                /usr/lib/sddm/sddm-greeter-qt6
+                /usr/libexec/sddm-greeter-qt6
+            )
+            ;;
+        5)
+            candidates=(
+                /usr/bin/sddm-greeter
+                /usr/lib/sddm/sddm-greeter
+                /usr/libexec/sddm-greeter
+            )
+            ;;
+        *) return 1 ;;
+    esac
+    for candidate in "${candidates[@]}"; do
+        [[ -x $candidate ]] || continue
+        links=$(ldd "$candidate" 2>/dev/null || true)
+        if [[ -z $links ]]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+        grep -q 'not found' <<<"$links" && continue
+        if [[ $series == 6 ]] && ! grep -q 'libQt6Quick' <<<"$links"; then
+            continue
+        fi
+        if [[ $series == 5 ]] && ! grep -q 'libQt5Quick' <<<"$links"; then
+            continue
+        fi
+        printf '%s' "$candidate"
+        return 0
+    done
+    return 1
+}
+
+qml_import_roots() {
+    local series=$1 root
+    local -a roots=()
+    if [[ $series == 6 ]]; then
+        roots=(
+            /usr/lib/qt6/qml
+            /usr/lib64/qt6/qml
+            /usr/lib/x86_64-linux-gnu/qt6/qml
+        )
+    else
+        roots=(
+            /usr/lib/qt/qml
+            /usr/lib/qt5/qml
+            /usr/lib64/qt5/qml
+            /usr/lib/x86_64-linux-gnu/qt5/qml
+        )
+    fi
+    for root in "${roots[@]}"; do
+        [[ -d $root ]] && printf '%s\n' "$root"
+    done
+}
+
+# A QML module directory is real when it carries a qmldir (or a plugin).
+qml_module_dir() {
+    local dir=$1 plugin
+    [[ -d $dir ]] || return 1
+    [[ -f $dir/qmldir ]] && return 0
+    for plugin in "$dir"/*.so; do
+        [[ -e $plugin ]] && return 0
+    done
+    return 1
+}
+
+# Resolve `import Foo.Bar 2.4` against the QML import path for a Qt series.
+# Qt5 keeps major-version-2 Qt Quick modules in versioned directories
+# (QtQuick.2, QtQuick/Controls.2, ...); Qt6 uses unversioned ones.
+qml_module_found() {
+    local series=$1 module=$2 major=$3
+    local root path sub
+    path=${module//.//}
+    while IFS= read -r root; do
+        if qml_module_dir "$root/$path"; then
+            return 0
+        fi
+        if [[ $series == 5 ]]; then
+            # The version suffix belongs to the parent module:
+            # QtQuick.Controls.Material 2.x -> QtQuick/Controls.2/Material
+            if [[ $path == QtQuick/Controls/* ]]; then
+                sub=${path#QtQuick/Controls/}
+                if [[ $major =~ ^[0-9]+$ ]]; then
+                    if ((major >= 2)) \
+                        && qml_module_dir "$root/QtQuick/Controls.2/$sub"; then
+                        return 0
+                    fi
+                elif qml_module_dir "$root/QtQuick/Controls.2/$sub"; then
+                    return 0
+                fi
+            fi
+            if [[ $major =~ ^[0-9]+$ ]]; then
+                if ((major >= 2)) && qml_module_dir "$root/$path.$major"; then
+                    return 0
+                fi
+            elif qml_module_dir "$root/$path.2"; then
+                # Unversioned imports resolve to the newest installed major.
+                return 0
+            fi
+        fi
+    done < <(qml_import_roots "$series")
+    return 1
+}
+
+# Emit "module<TAB>major<TAB>is_main" for every QML module import in a theme.
+# is_main is 1 for imports in the metadata MainScript: a missing module there
+# is fatal, while one in an unused helper file can be ignored.
+theme_qml_imports() {
+    local theme_dir=$1 main
+    main=$(theme_main_script "$theme_dir")
+    find "$theme_dir" -type f -name '*.qml' -exec awk -v main="${theme_dir%/}/$main" '
+        /^[[:space:]]*import[[:space:]]+"/ { next }
+        /^[[:space:]]*import[[:space:]]+[A-Za-z_]/ {
+            line = $0
+            sub(/^[[:space:]]*import[[:space:]]+/, "", line)
+            sub(/[[:space:]]+as[[:space:]].*/, "", line)
+            sub(/[[:space:]]*\/\/.*/, "", line)
+            n = split(line, field, /[[:space:]]+/)
+            module = field[1]
+            major = ""
+            if (n >= 2 && field[2] ~ /^[0-9]+(\.[0-9]+)?$/) {
+                split(field[2], part, ".")
+                major = part[1]
+            }
+            print module "\t" major "\t" (FILENAME == main ? 1 : 0)
+        }
+    ' {} + 2>/dev/null | LC_ALL=C sort -u
+}
+
+# Arch package providing a QML import (empty when unknown).
+qml_module_package() {
+    local series=$1 module=$2 major=$3
+    if [[ $series == 5 ]]; then
+        case $module in
+            QtQuick.Controls)
+                if [[ $major == 1 ]]; then
+                    printf 'qt5-quickcontrols'
+                else
+                    printf 'qt5-quickcontrols2'
+                fi ;;
+            QtQuick.Controls.Styles) printf 'qt5-quickcontrols' ;;
+            QtQuick.Controls.Material|QtQuick.Controls.Universal)
+                printf 'qt5-quickcontrols2' ;;
+            QtQuick.Templates) printf 'qt5-quickcontrols2' ;;
+            QtGraphicalEffects) printf 'qt5-graphicaleffects' ;;
+            QtMultimedia) printf 'qt5-multimedia' ;;
+            QtQuick.VirtualKeyboard) printf 'qt5-virtualkeyboard' ;;
+            QtQuick|QtQml|Qml|QtQuick.Layouts|QtQuick.Window|QtQuick.Particles|QtQuick.LocalStorage|QtQuick.Shapes)
+                printf 'qt5-declarative' ;;
+            SddmComponents) printf 'sddm' ;;
+            org.kde.plasma.components|org.kde.plasma.extras|org.kde.plasma.core|org.kde.plasma.private.*)
+                printf 'plasma-framework' ;;
+            org.kde.kirigami) printf 'kirigami2' ;;
+            *) printf '' ;;
+        esac
+    else
+        case $module in
+            QtQuick|QtQml|Qml|QtQuick.Controls|QtQuick.Templates|QtQuick.Layouts|QtQuick.Window|QtQuick.Particles|QtQuick.Shapes)
+                printf 'qt6-declarative' ;;
+            QtQuick.Controls.Material|QtQuick.Controls.Universal|QtQuick.Controls.impl)
+                printf 'qt6-declarative' ;;
+            Qt5Compat.GraphicalEffects) printf 'qt6-5compat' ;;
+            QtMultimedia) printf 'qt6-multimedia' ;;
+            QtQuick.VirtualKeyboard) printf 'qt6-virtualkeyboard' ;;
+            SddmComponents) printf 'sddm' ;;
+            org.kde.plasma.components|org.kde.plasma.extras|org.kde.plasma.core)
+                printf 'libplasma' ;;
+            org.kde.kirigami) printf 'kirigami' ;;
+            org.kde.kirigamiaddons.*) printf 'kirigami-addons' ;;
+            org.kde.breeze.components) printf 'qqc2-breeze-style' ;;
+            *) printf '' ;;
+        esac
+    fi
+}
+
+qml_module_optional() {
+    case $2 in
+        QtQuick.VirtualKeyboard) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Check the greeter and QML runtime a theme needs; offer to install missing
+# Arch packages.  Returns non-zero when the theme would fall back to the
+# embedded login screen.
+ensure_theme_runtime() {
+    local theme_id=$1 theme_dir=$2
+    local series main_script module major is_main pkg pkg_name
+    local -a missing_modules=() missing_packages=() install_packages=()
+    local -a unknown_modules=() fatal_unknown=() optional_modules=()
+    local -A seen_module=() seen_package=()
+    local still_missing=0
+
+    [[ -f $theme_dir/metadata.desktop ]] || return 0
+    series=$(theme_qt_series "$theme_dir")
+    main_script=$(theme_main_script "$theme_dir")
+
+    if ! greeter_for_series "$series" >/dev/null; then
+        warn "主题 $theme_id 是 Qt${series} 主题，但系统没有可用的 Qt${series} greeter。"
+        if [[ $series == 5 ]]; then
+            warn "Arch：sddm 包提供 /usr/bin/sddm-greeter，它依赖 qt5-declarative；或改用该主题的 -qt6 版本。"
+        else
+            warn "Arch：请安装 Qt6 版 SDDM（0.21+）和 qt6-declarative；或改用该主题的 -qt5 版本。"
+        fi
+        return 1
+    fi
+
+    while IFS=$'\t' read -r module major is_main; do
+        [[ -n $module ]] || continue
+        [[ $module == SddmComponents ]] && continue
+        if qml_module_found "$series" "$module" "$major"; then
+            continue
+        fi
+        [[ -n ${seen_module[$module]+x} ]] && continue
+        seen_module[$module]=1
+        pkg=$(qml_module_package "$series" "$module" "$major")
+        if qml_module_optional "$series" "$module"; then
+            optional_modules+=("$module${pkg:+（$pkg）}")
+            continue
+        fi
+        if [[ -n $pkg ]]; then
+            missing_modules+=("$module")
+            if [[ -z ${seen_package[$pkg]+x} ]]; then
+                seen_package[$pkg]=1
+                missing_packages+=("$pkg")
+            fi
+        elif [[ $is_main == 1 ]]; then
+            fatal_unknown+=("$module")
+        else
+            unknown_modules+=("$module")
+        fi
+    done < <(theme_qml_imports "$theme_dir")
+
+    if ((${#optional_modules[@]})); then
+        info "可选 QML 模块未安装：${optional_modules[*]}（相关按钮会隐藏，不影响登录）。"
+    fi
+    if ((${#unknown_modules[@]})); then
+        info "以下 QML 模块未安装且无已知软件包映射，可能来自未使用的辅助文件：${unknown_modules[*]}"
+    fi
+    if ((${#missing_modules[@]})); then
+        warn "主题 $theme_id 缺少 Qt${series} QML 模块：${missing_modules[*]}"
+    fi
+    if ((${#fatal_unknown[@]})); then
+        warn "主题主入口 $main_script 引用了无法自动安装的模块：${fatal_unknown[*]}"
+    fi
+    if ((${#missing_packages[@]} == 0)); then
+        ((${#fatal_unknown[@]} == 0)) && return 0
+        return 1
+    fi
+    if ! command -v pacman >/dev/null 2>&1; then
+        warn "请安装提供这些模块的软件包后重试；Arch 上对应：${missing_packages[*]}"
+        return 1
+    fi
+
+    # Skip packages that the configured repositories cannot provide (e.g. Qt5
+    # Plasma modules dropped from current Arch) instead of failing the whole
+    # pacman transaction.
+    for pkg_name in "${missing_packages[@]}"; do
+        if pacman -Si "$pkg_name" >/dev/null 2>&1; then
+            install_packages+=("$pkg_name")
+        else
+            warn "软件包 $pkg_name 不在已配置的仓库中，无法自动安装。"
+        fi
+    done
+    if ((${#install_packages[@]} == 0)); then
+        warn "请手动安装提供这些模块的软件包后重试。"
+        return 1
+    fi
+
+    info "需要安装的软件包：${install_packages[*]}"
+    confirm "用 pacman 安装这些依赖？" || return 1
+    require_sudo
+    if ! sudo pacman -S --needed --noconfirm "${install_packages[@]}"; then
+        warn "安装失败；请手动执行：sudo pacman -S --needed ${install_packages[*]}"
+        return 1
+    fi
+
+    while IFS=$'\t' read -r module major is_main; do
+        [[ -n $module ]] || continue
+        [[ $module == SddmComponents ]] && continue
+        if qml_module_optional "$series" "$module"; then
+            continue
+        fi
+        if qml_module_found "$series" "$module" "$major"; then
+            continue
+        fi
+        pkg=$(qml_module_package "$series" "$module" "$major")
+        if [[ -n $pkg || $is_main == 1 ]]; then
+            warn "安装后仍缺少 QML 模块：$module"
+            still_missing=1
+        fi
+    done < <(theme_qml_imports "$theme_dir")
+    ((still_missing == 0))
+}
+
 sddm_choose_installed() {
     local -a ids=() names=() qtvers=()
     local dir id name qtver current choice idx
-    local kind
-    kind=$(greeter_kind)
+    local qt5_ok=0 qt6_ok=0 greeters=""
     current=$(sddm_current_theme)
+    if greeter_for_series 5 >/dev/null; then
+        qt5_ok=1
+        greeters+="Qt5 "
+    fi
+    if greeter_for_series 6 >/dev/null; then
+        qt6_ok=1
+        greeters+="Qt6 "
+    fi
+    [[ -n $greeters ]] || greeters="无"
 
     for dir in /usr/share/sddm/themes/*/; do
         [[ -f $dir/metadata.desktop ]] || continue
@@ -796,14 +1132,14 @@ sddm_choose_installed() {
         return 0
     fi
 
-    section "已安装的 SDDM 主题（greeter：$kind）"
+    section "已安装的 SDDM 主题（可用 greeter：${greeters% }）"
     for idx in "${!ids[@]}"; do
         name="${names[$idx]}"
         [[ ${ids[$idx]} == "$current" ]] && name+="  *当前*"
-        if [[ $kind == qt6 && ${qtvers[$idx]} != 6 ]]; then
-            name+="  [可能仅 Qt5]"
-        elif [[ $kind == qt5 && ${qtvers[$idx]} == 6 ]]; then
-            name+="  [仅 Qt6]"
+        if [[ ${qtvers[$idx]} == 6 ]]; then
+            ((qt6_ok)) || name+="  [缺少 Qt6 greeter]"
+        else
+            ((qt5_ok)) || name+="  [缺少 Qt5 greeter]"
         fi
         printf '  %2d) %s (%s)\n' "$((idx + 1))" "$name" "${ids[$idx]}"
     done
@@ -820,14 +1156,10 @@ sddm_choose_installed() {
         warn "请输入有效编号。"
     done
 
-    if [[ $kind == qt6 && ${qtvers[$idx]} != 6 ]]; then
-        warn "该主题没有 QtVersion=6 标记，可能只支持 Qt5；在 Qt6 greeter 上可能导致黑屏。"
-        confirm "仍然选择 ${ids[$idx]}？" || return 0
-    elif [[ $kind == qt5 && ${qtvers[$idx]} == 6 ]]; then
-        warn "该主题是 Qt6 主题，Qt5 greeter 可能无法加载。"
-        confirm "仍然选择 ${ids[$idx]}？" || return 0
-    fi
     local theme_id=${ids[$idx]}
+    if ! ensure_theme_runtime "$theme_id" "$SDDM_THEMES/$theme_id"; then
+        confirm "依赖不完整，仍然选择 $theme_id？" || return 0
+    fi
     if is_apple_theme "$theme_id"; then
         need python3
         # Do not trust a marker in the file: --check recomputes the canonical
@@ -879,6 +1211,10 @@ install_sddm_theme() {
     theme_id=$(sed -n 's/^[[:space:]]*Theme-Id=//p' "$metadata" | head -n1)
     [[ -n $theme_id ]] || theme_id=$(basename -- "$theme_dir")
     [[ $theme_id =~ ^[A-Za-z0-9._+-]+$ ]] || die "非法的 Theme-Id：$theme_id"
+
+    if ! ensure_theme_runtime "$theme_id" "$theme_dir"; then
+        confirm "依赖不完整，仍然安装并激活 $theme_id？" || return 0
+    fi
 
     installed_main="$SDDM_THEMES/$theme_id/Main.qml"
     if [[ $theme_id == Apple-Sequoia-v1.Plasma6 && -f $installed_main ]] \
