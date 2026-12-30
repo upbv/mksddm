@@ -92,6 +92,10 @@ Click a name to open its release or download the matching asset.
     <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/zust.jpg" width="420" alt="zust"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-zust"><b>zust</b></a></td>
     <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/arona-sddm-login.jpg" width="420" alt="arona-sddm-login"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-arona-sddm-login"><b>arona-sddm-login</b></a></td>
   </tr>
+  <tr>
+    <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/lenix.jpg" width="420" alt="lenix"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-lenix"><b>lenix</b></a></td>
+    <td></td>
+  </tr>
 </table>
 
 <details>
@@ -502,5 +506,10 @@ Point it at a bundled image, or drop your own image into the theme directory and
     <td align="center">Windows12-Sddm</td>
     <td align="center">zayronxio</td>
     <td align="center">gpl3.0</td>
+  </tr>
+  <tr>
+    <td align="center">lenix</td>
+    <td align="center">chen</td>
+    <td align="center">GPL-3.0</td>
   </tr>
 </table>
