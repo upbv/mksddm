@@ -86,15 +86,11 @@ Click a name to open its release or download the matching asset.
   </tr>
   <tr>
     <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/Windows12-Sddm.png" width="420" alt="Windows12-Sddm"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-Windows12-Sddm"><b>Windows12-Sddm</b></a></td>
-    <td></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/lenix.jpg" width="420" alt="lenix"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-lenix"><b>lenix</b></a></td>
   </tr>
   <tr>
     <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/zust.jpg" width="420" alt="zust"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-zust"><b>zust</b></a></td>
     <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/arona-sddm-login.jpg" width="420" alt="arona-sddm-login"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-arona-sddm-login"><b>arona-sddm-login</b></a></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="https://raw.githubusercontent.com/upbv/mksddm/main/images/lenix.jpg" width="420" alt="lenix"><br><a href="https://github.com/upbv/mksddm/releases/tag/theme-lenix"><b>lenix</b></a></td>
-    <td></td>
   </tr>
 </table>
 
